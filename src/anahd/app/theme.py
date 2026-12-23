@@ -138,6 +138,7 @@ def apply(app: QApplication, palette: Palette, fonts: Fonts) -> None:
         (QPalette.ColorRole.ToolTipBase, palette.surface_2),
         (QPalette.ColorRole.ToolTipText, palette.text),
         (QPalette.ColorRole.PlaceholderText, palette.muted),
+        (QPalette.ColorRole.Mid, palette.field),  # the outline of checkboxes
         (QPalette.ColorRole.Link, palette.heading),
     ):
         qt.setColor(role, QColor(colour))
@@ -203,6 +204,7 @@ def stylesheet(p: Palette, fonts: Fonts) -> str:
         color: {p.muted}; padding: 7px 12px; }}
     QPushButton[flat="true"]:disabled {{ color: {p.field}; }}
     QPushButton[link="true"] {{ color: {p.heading}; text-decoration: underline; }}
+    QPushButton[compact="true"] {{ padding: 7px 8px; }}
     QPushButton::menu-indicator {{ image: none; width: 0; }}
     QPushButton[flat="true"]:hover {{ color: {p.heading}; }}
 

@@ -6,6 +6,7 @@
   corners, Sofia Sans and Martian Mono, neutral sliders and buttons. Red now marks only what
   is being cleaned or what AnaHD made. Warnings and cut sections stay amber, and failures have
   their own colour next to the words. Tabbing through the window shows a clear outline.
+  Unticked checkboxes can be seen, and the window fits a 1920-pixel screen at 125% scaling.
 - **The mouse side buttons move between pages.** Back goes from Results to Clips and Forward
   from Clips to Results (once a clip is cleaned), in the app and when it runs inside okFPV.
 

@@ -80,6 +80,7 @@ class CutEditor(QStackedWidget):
 
     def _button(self, text: str, slot: Callable[[], object], tip: str) -> QPushButton:
         b = QPushButton(text)
+        b.setProperty("compact", True)
         b.setToolTip(tip)
         b.clicked.connect(slot)
         return b

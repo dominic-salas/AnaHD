@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPaintEvent, QPen, QPixmap
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QCheckBox, QStyle, QStyleOptionButton, QWidget
 
 from anahd.app.theme import DARK
 
@@ -96,6 +96,22 @@ class DotTitle(QWidget):
                     if bit == "#":
                         centre = QPointF((index * 6 + x + 0.5) * self._cell, (y + 0.5) * self._cell)
                         painter.drawEllipse(centre, radius, radius)
+        painter.end()
+
+
+class CheckBox(QCheckBox):
+    """A checkbox whose box is outlined like the text fields: the style's own outline can
+    hardly be seen on the app's background. (A style sheet rule would need an image file
+    for the tick.)"""
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        super().paintEvent(event)
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        box = self.style().subElementRect(QStyle.SubElement.SE_CheckBoxIndicator, option, self)
+        painter = QPainter(self)
+        painter.setPen(QPen(self.palette().mid().color(), 1))
+        painter.drawRect(box.adjusted(0, 0, -1, -1))
         painter.end()
 
 

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
 
 pytest.importorskip("PySide6")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QEvent, QRect, Qt
+from PySide6.QtCore import QEvent, QRect, QSettings, Qt
 from PySide6.QtGui import QColor, QFocusEvent, QImage, QPainter, QPalette, QStandardItemModel
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
@@ -24,7 +25,9 @@ from shiboken6 import delete
 from anahd.app import focusring, theme
 from anahd.app.cliplist import PATH, PROBLEM, STATUS, ClipCard
 from anahd.app.cutedit import CutEditor
+from anahd.app.look import CheckBox
 from anahd.app.timeline import Timeline
+from anahd.app.window import MainWindow
 
 
 @pytest.fixture(scope="module")
@@ -152,3 +155,24 @@ def test_the_outline_survives_the_window_it_was_in(qapp: QApplication) -> None:
         assert watcher.ring.widget() is button
         delete(holder)
         assert watcher.ring.widget() is None
+
+
+@pytest.mark.parametrize("p", theme.THEMES.values(), ids=lambda p: p.name)
+@pytest.mark.parametrize("on", [False, True])
+def test_the_box_of_a_checkbox_can_be_seen(qapp: QApplication, p: theme.Palette, on: bool) -> None:
+    theme.apply(qapp, p, theme.load_fonts())
+    box = CheckBox("")
+    box.setChecked(on)
+    assert p.field in colours(box.grab().toImage())
+    assert contrast(p.field, p.bg) >= 3
+
+
+def test_the_window_fits_a_full_hd_screen_at_125_percent(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    win = MainWindow(QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat))
+    win._apply_theme("light")
+    win._apply_theme("dark")
+    win._editor.show_cut(0, 2, (12.4, 15.2), 60.0)
+    assert win.minimumSizeHint().width() <= 1920 / 1.25
+    win._quit_now()

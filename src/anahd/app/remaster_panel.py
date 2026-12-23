@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from anahd.app.look import CheckBox
 from anahd.remaster import GROUP_INFO, GROUPS, RemasterParams, schema
 
 MIN_WIDTH = 300  # the settings column's usual width; a wider row widens it
@@ -151,7 +152,7 @@ class RemasterPanel(QScrollArea):
         return label
 
     def _toggle_box(self, item: dict[str, Any], lay: QVBoxLayout) -> QCheckBox:
-        box = QCheckBox(str(item["toggle"]["label"]))
+        box = CheckBox(str(item["toggle"]["label"]))
         box.setToolTip(str(item.get("help", "")))
         row = QHBoxLayout()
         row.addWidget(box)
@@ -282,7 +283,7 @@ class RemasterPanel(QScrollArea):
         return control
 
     def _switch(self, item: dict[str, Any], lay: QVBoxLayout) -> _Control:
-        box = QCheckBox(str(item["label"]))
+        box = CheckBox(str(item["label"]))
         row = QHBoxLayout()
         row.addWidget(box)
         row.addStretch(1)
