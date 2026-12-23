@@ -134,7 +134,7 @@ class Screen(QWidget):
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         painter.fillRect(self.rect(), QColor(self.palette_.surface))
         if self._pixmap is None or self._pixmap.isNull():
-            painter.setPen(QColor(self.palette_.faint))
+            painter.setPen(QColor(self.palette_.muted))
             painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.message)
         else:
             size = self._pixmap.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)

@@ -13,6 +13,7 @@ import webbrowser
 from PySide6.QtCore import QSettings, QThread, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton
 
+from anahd.app import theme
 from anahd.errors import AnaHDError
 from anahd.gpu import trt
 
@@ -52,6 +53,7 @@ class TensorRTNotice(QFrame):
         self._text.setProperty("role", "caption")
         self._get = _flat("Download TensorRT (2.2 GB)")
         self._page = _flat("NVIDIA's page")
+        self._page.setProperty("link", True)
         self._hide = _flat("Hide")
         self._get.clicked.connect(self._start)
         self._page.clicked.connect(lambda: webbrowser.open(trt.DOWNLOAD_PAGE))
@@ -74,6 +76,7 @@ class TensorRTNotice(QFrame):
     def _start(self) -> None:
         self._get.setEnabled(False)
         self._page.setEnabled(False)
+        theme.restyle(self._text, "role", "caption")
         self._text.setText("Downloading TensorRT... 0%")
         self._installer = installer = _Installer()
         installer.progress.connect(lambda f: self._text.setText(f"Downloading TensorRT... {f:.0%}"))
@@ -82,6 +85,7 @@ class TensorRTNotice(QFrame):
         installer.start()
 
     def _failed(self, why: str) -> None:
+        theme.restyle(self._text, "role", "error")
         self._text.setText(f"TensorRT could not be downloaded: {why}")
         self._get.setText("Try again")
         self._get.setEnabled(True)
