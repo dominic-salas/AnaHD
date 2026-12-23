@@ -195,11 +195,10 @@ class Timeline(QWidget):
         track = self._track()
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(p.surface_2))
-        painter.drawRoundedRect(track, 4, 4)
-        accent = QColor(p.accent)
+        painter.drawRoundedRect(track, theme.CONTROL, theme.CONTROL)
         for i, (a, b) in enumerate(self.cuts):
             rect = QRectF(self._x(a), track.top(), max(self._x(b) - self._x(a), 2), track.height())
-            fill = QColor(accent)
+            fill = QColor(p.cut)
             fill.setAlpha(170 if i == self.selected else 95)
             painter.setBrush(fill)
             painter.drawRect(rect)
@@ -214,12 +213,12 @@ class Timeline(QWidget):
             painter.restore()
             painter.setPen(Qt.PenStyle.NoPen)
             if i == self.selected:  # edge handles
-                painter.setBrush(QColor("#ffffff"))
+                painter.setBrush(QColor(p.heading))
                 for edge in (rect.left(), rect.right()):
                     painter.drawRoundedRect(
                         QRectF(edge - 2, track.top() - 4, 4, track.height() + 8), 2, 2
                     )
         x = self._x(self.playhead)
-        painter.setPen(QPen(QColor(p.text), 2))
+        painter.setPen(QPen(QColor(p.heading), 2))
         painter.drawLine(QPointF(x, 4), QPointF(x, self.height() - 4))
         painter.end()

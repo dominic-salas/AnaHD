@@ -75,6 +75,7 @@ from anahd.app.player import PlayThread, Screen
 from anahd.app.preview import Preview, Wipe
 from anahd.app.remaster_panel import RemasterPanel
 from anahd.app.speed import calibrate, costs, estimate
+from anahd.app.theme import restyle
 from anahd.app.timeline import Timeline, kept_seconds
 from anahd.app.trtnotice import TensorRTNotice
 from anahd.app.worker import Runner
@@ -158,20 +159,25 @@ def eyebrow(text: str = "") -> QLabel:
     return label
 
 
+def data(text: str = "") -> QLabel:
+    """A label for figures: times, counts, paths."""
+    label = QLabel(text)
+    label.setProperty("role", "data")
+    return label
+
+
+def note(text: str = "") -> QLabel:
+    label = QLabel(text)
+    label.setProperty("role", "caption")
+    return label
+
+
 def button(text: str, slot: Callable[[], object], *, primary: bool = False) -> QPushButton:
     widget = QPushButton(text)
     if primary:
         widget.setProperty("primary", True)
     widget.clicked.connect(slot)
     return widget
-
-
-def restyle(widget: QWidget, name: str, value: object) -> None:
-    """Change a style-sheet property and repaint the widget with it."""
-    if widget.property(name) != value:
-        widget.setProperty(name, value)
-        widget.style().unpolish(widget)
-        widget.style().polish(widget)
 
 
 class Page(QWidget):
@@ -203,7 +209,7 @@ def split_page(left: QWidget, right: QWidget, stretch: tuple[int, int]) -> Page:
     split.setSizes([stretch[0] * 1000, stretch[1] * 1000])  # start in this proportion
     page = Page()
     layout = QVBoxLayout(page)
-    layout.setContentsMargins(40, 32, 40, 16)
+    layout.setContentsMargins(32, 24, 32, 16)
     layout.addWidget(split)
     return page
 
@@ -212,7 +218,7 @@ def column(*parts: QWidget | QHBoxLayout, stretch: QWidget | None = None) -> QWi
     holder = QWidget()
     layout = QVBoxLayout(holder)
     layout.setContentsMargins(0, 0, 0, 0)
-    layout.setSpacing(10)
+    layout.setSpacing(8)
     for part in parts:
         if isinstance(part, QHBoxLayout):
             layout.addLayout(part)
@@ -292,7 +298,7 @@ class MainWindow(QMainWindow):
     # ----- layout -----
 
     def _build(self) -> None:
-        logo = self._logo = QLabel()
+        logo = self._logo = QLabel("ana.hd")
         logo.setProperty("role", "logo")
         self._step_clips = QPushButton("1  Clips")
         self._step_results = QPushButton("2  Results")
@@ -301,7 +307,7 @@ class MainWindow(QMainWindow):
         for step in (self._step_clips, self._step_results):
             step.setProperty("role", "step")
         self._dot = StatusDot()
-        self._header_status = eyebrow()
+        self._header_status = data()
         self._theme_button = QPushButton()
         self._theme_button.setProperty("flat", True)
         self._theme_button.clicked.connect(self._toggle_theme)
@@ -342,10 +348,10 @@ class MainWindow(QMainWindow):
         intro.setWordWrap(True)
         intro.setMaximumWidth(560)
         zone = QVBoxLayout(self._drop_zone)
-        zone.setContentsMargins(72, 48, 72, 48)
+        zone.setContentsMargins(64, 48, 64, 48)
         zone.addStretch(2)
-        zone.addWidget(eyebrow("● Runs on this PC. Nothing is uploaded"))
-        zone.addSpacing(18)
+        zone.addWidget(eyebrow("• Runs on this PC. Nothing is uploaded"))
+        zone.addSpacing(16)
         zone.addWidget(self._title)
         zone.addSpacing(24)
         zone.addWidget(intro)
@@ -381,13 +387,13 @@ class MainWindow(QMainWindow):
         self._timeline.seeked.connect(self._seek)
         self._timeline.cuts_changed.connect(self._cuts_changed)
         self._play = button("Play", self._toggle_play)
-        self._time = eyebrow()
+        self._time = data()
         self._cut = button("✂  Cut", self._add_cut)
         self._cut.setToolTip(
             "Leave a stretch out: drops a cut at the playhead; drag its edges to size it. "
             "A cut at the start or end trims the clip."
         )
-        self._keeps = eyebrow()
+        self._keeps = note()
         self._include = button("Include anyway", self._include_clip)
         self._include.setToolTip("Clean this clip although it looks digital")
         self._as_analog = button("Clean as analog", self._clean_as_analog)
@@ -405,15 +411,13 @@ class MainWindow(QMainWindow):
         self._stage.addWidget(self._screen)
         self._stage.addWidget(self._frame_wipe)
         self._spinner = Spinner()
-        self._preview_state = eyebrow()
+        self._preview_state = note()
         self._previewer.busy.connect(self._spinner.spin)
-        self._previewer.busy.connect(
-            lambda on: self._preview_state.setText("Rendering preview..." if on else "")
-        )
+        self._previewer.busy.connect(self._preview_busy)
         self._preview_heading = eyebrow(PAUSED_HEADING)
         heading_row = row(self._preview_heading, 1, self._preview_state, self._spinner)
         # While a clip is cleaning: its latest before/after, where it is, and a Stop at hand.
-        self._live_caption = eyebrow()
+        self._live_caption = data()
         self._live_stop = button("Stop", self._stop_all)
         self._live_row = QWidget()
         live_layout = QHBoxLayout(self._live_row)
@@ -421,15 +425,14 @@ class MainWindow(QMainWindow):
         live_layout.addWidget(self._live_caption, 1)
         live_layout.addWidget(self._live_stop)
         self._live_row.setVisible(False)
-        self._hint = QLabel()
-        self._hint.setProperty("role", "caption")
+        self._hint = note()
         self._hint.setWordWrap(True)
         self._hint.setVisible(False)
         self._live: dict[Path, tuple[bytes, bytes, int, int]] = {}  # latest picture per clip
         right = QWidget()
         rcol = QVBoxLayout(right)
         rcol.setContentsMargins(0, 0, 0, 0)
-        rcol.setSpacing(10)
+        rcol.setSpacing(8)
         rcol.addLayout(heading_row)
         rcol.addWidget(self._stage, 1)
         rcol.addWidget(self._live_row)
@@ -460,7 +463,7 @@ class MainWindow(QMainWindow):
         self._preview.moment.connect(lambda _share: self._request_preview())
         self._open = button("Open output", self._open_output)
         self._show = button("Show in folder", self._show_output)
-        self._preview_caption = eyebrow()
+        self._preview_caption = data()
         rleft = column(
             eyebrow("Step 2 · Results"),
             heading("Cleaned clips"),
@@ -481,12 +484,12 @@ class MainWindow(QMainWindow):
         self._pages.addWidget(self._results_page)
 
         # Footer: where outputs go, overall progress, CLEAN / STOP.
-        self._out_label = eyebrow()
+        self._out_label = note()
         self._out_button = button("Change", self._choose_out_dir)
         self._out_button.setProperty("flat", True)
-        self._export_label = eyebrow()
+        self._export_label = note()
         self._export_button = button("Change", self._choose_export)
-        self._engine_label = eyebrow()
+        self._engine_label = note()
         self._engine_button = button("Change", self._choose_engine)
         self._engine_button.setProperty("flat", True)
         self._export_button.setProperty("flat", True)
@@ -500,8 +503,8 @@ class MainWindow(QMainWindow):
         footer.setProperty("role", "footer")
         footer.setFixedHeight(68)
         bottom = QHBoxLayout(footer)
-        bottom.setContentsMargins(40, 0, 40, 0)
-        bottom.setSpacing(10)
+        bottom.setContentsMargins(32, 0, 32, 0)
+        bottom.setSpacing(4)
         bottom.addWidget(self._out_label)
         bottom.addWidget(self._out_button)
         bottom.addSpacing(16)
@@ -555,9 +558,9 @@ class MainWindow(QMainWindow):
         self._frame_wipe.palette_ = palette
         self._frame_wipe.fonts = self._fonts
         self._timeline.palette_ = palette
-        self._logo.setText(f"ana<span style='color:{palette.accent}'>.</span>hd")
-        self._title.set_colours(palette.text, palette.accent)
-        self._dot.set_colours(palette.faint, palette.accent)
+        self._title.set_colours(palette.heading, palette.accent)
+        self._dot.set_colours(palette.muted, palette.accent)
+        self._spinner.set_colour(palette.accent)
         self._theme_button.setText("Light" if palette.name == "dark" else "Dark")
         self._settings.setValue("theme", palette.name)
         self.update()
@@ -640,7 +643,7 @@ class MainWindow(QMainWindow):
             self._set_status(clip, "")
 
     def _set_status(
-        self, clip: Clip, text: str, share: float | None = None, problem: bool = False
+        self, clip: Clip, text: str, share: float | None = None, problem: str = ""
     ) -> None:
         clip.item.setData(STATUS, text)
         clip.item.setData(SHARE, share)
@@ -666,7 +669,7 @@ class MainWindow(QMainWindow):
         clip = self._clips.get(path)
         if clip is not None and clip.state == WAITING:
             clip.state = FAILED
-            self._set_status(clip, "Can't read", problem=True)
+            self._set_status(clip, "Can't read", problem="error")
             clip.item.setToolTip(why)
             self._refresh()
 
@@ -882,9 +885,14 @@ class MainWindow(QMainWindow):
         )
         self._stage.setCurrentWidget(self._frame_wipe)
 
+    def _preview_busy(self, on: bool) -> None:
+        restyle(self._preview_state, "role", "caption")
+        self._preview_state.setText("Rendering preview..." if on else "")
+
     def _preview_failed(self, req: Request, why: str) -> None:
         clip = self._selected()
         if clip is not None and clip.path == req.path:
+            restyle(self._preview_state, "role", "error")
             self._preview_state.setText("Preview failed (hover)")
             self._preview_state.setToolTip(why)
 
@@ -989,7 +997,7 @@ class MainWindow(QMainWindow):
             )
         elif origin.digital and clip.state == WAITING:
             clip.skip = True
-            self._set_status(clip, f"Looks digital ({origin.reasons}): left out", problem=True)
+            self._set_status(clip, f"Looks digital ({origin.reasons}): left out", problem="warning")
             clip.item.setToolTip(
                 "No OSD was found in this recording: analog goggle recordings have "
                 "the OSD burned in, digital ones don't. AnaHD is made for analog video, "
@@ -1155,7 +1163,7 @@ class MainWindow(QMainWindow):
         clip = self._clips.get(path)
         if clip is not None:
             clip.state = FAILED
-            self._set_status(clip, "Failed  (hover for why)", problem=True)
+            self._set_status(clip, "Failed  (hover for why)", problem="error")
             clip.item.setToolTip(message)
         self._live.pop(path, None)
         self._next()

@@ -32,7 +32,7 @@ DETAILS = Qt.ItemDataRole.UserRole + 1  # str: length, size, rate
 STATUS = Qt.ItemDataRole.UserRole + 2  # str: what is happening, upper case
 SHARE = Qt.ItemDataRole.UserRole + 3  # float 0..1 while cleaning, else None
 THUMB = Qt.ItemDataRole.UserRole + 4  # QPixmap
-PROBLEM = Qt.ItemDataRole.UserRole + 5  # bool: the status is a problem (shown in red)
+PROBLEM = Qt.ItemDataRole.UserRole + 5  # str: "warning" or "error" when the status is one
 
 CARD_HEIGHT = 84
 THUMB_SIZE = QSize(112, 84)
@@ -84,7 +84,7 @@ class ClipCard(QStyledItemDelegate):
     def __init__(self, parent: QObject) -> None:
         super().__init__(parent)
         self.palette = theme.DARK
-        self.fonts = theme.Fonts("Segoe UI", "Consolas", None)
+        self.fonts = theme.Fonts()
 
     def set_theme(self, palette: theme.Palette, fonts: theme.Fonts) -> None:
         self.palette, self.fonts = palette, fonts
@@ -109,19 +109,19 @@ class ClipCard(QStyledItemDelegate):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(QPen(QColor(p.border_strong if selected or hovered else p.border), 1))
         painter.setBrush(QColor(p.surface_2 if selected else p.surface if hovered else p.bg))
-        painter.drawRoundedRect(rect, 8, 8)
+        painter.drawRoundedRect(rect, theme.PANEL, theme.PANEL)
 
-        mono = theme.mono_font(self.fonts, 8)
+        mono = theme.text_font(self.fonts.mono, 7.5)
         painter.setFont(mono)
-        painter.setPen(QColor(p.faint))
-        number = QRect(rect.left() + 14, rect.top(), 28, rect.height())
+        painter.setPen(QColor(p.muted))
+        number = QRect(rect.left() + 12, rect.top(), 24, rect.height())
         painter.drawText(number, Qt.AlignmentFlag.AlignVCenter, f"{index.row() + 1:02d}")
 
         thumb = QSize(THUMB_SIZE.width(), rect.height() - 16)
         box = QRect(number.right() + 4, rect.top() + 8, thumb.width(), thumb.height())
         painter.setPen(QPen(QColor(p.border), 1))
         painter.setBrush(QColor(p.surface_2))
-        painter.drawRoundedRect(box, 4, 4)
+        painter.drawRoundedRect(box, theme.MEDIA, theme.MEDIA)
         pixmap = index.data(THUMB)
         if isinstance(pixmap, QPixmap) and not pixmap.isNull():
             scaled = pixmap.scaled(
@@ -139,17 +139,13 @@ class ClipCard(QStyledItemDelegate):
 
         # Three lines, each the full width: the name, the details, then the status. A long
         # status gets its own line, so it never squeezes the name.
-        text_left = box.right() + 18
-        width = rect.right() - 16 - text_left
+        text_left = box.right() + 12
+        width = rect.right() - 12 - text_left
         lines = [QRect(text_left, rect.top() + 9 + 21 * i, width, 21) for i in range(3)]
         left = Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft
 
-        name_font = painter.font()
-        name_font.setFamily(self.fonts.sans)
-        name_font.setPointSizeF(10.5)
-        name_font.setLetterSpacing(name_font.letterSpacingType(), 0)
-        painter.setFont(name_font)
-        painter.setPen(QColor(p.text))
+        painter.setFont(theme.text_font(self.fonts.sans, 11, 600))
+        painter.setPen(QColor(p.heading))
         name = painter.fontMetrics().elidedText(
             Path(str(index.data(PATH))).name, Qt.TextElideMode.ElideMiddle, width
         )
@@ -157,13 +153,18 @@ class ClipCard(QStyledItemDelegate):
 
         painter.setFont(mono)
         metrics = painter.fontMetrics()
-        painter.setPen(QColor(p.faint))
+        painter.setPen(QColor(p.muted))
         details = str(index.data(DETAILS) or "Reading...")
+        if metrics.horizontalAdvance(details) > width:
+            details = details.replace("   ", "  ")  # tighter, before cutting anything off
         painter.drawText(
             lines[1], left, metrics.elidedText(details, Qt.TextElideMode.ElideRight, width)
         )
         status = str(index.data(STATUS) or "")
-        painter.setPen(QColor(p.accent if index.data(PROBLEM) else p.muted))
+        problem = index.data(PROBLEM)
+        painter.setFont(theme.text_font(self.fonts.sans, 10, 600 if problem else 400))
+        metrics = painter.fontMetrics()
+        painter.setPen(QColor({"warning": p.warning, "error": p.error}.get(problem, p.text)))
         painter.drawText(
             lines[2], left, metrics.elidedText(status, Qt.TextElideMode.ElideRight, width)
         )
@@ -171,7 +172,7 @@ class ClipCard(QStyledItemDelegate):
         share = index.data(SHARE)
         if isinstance(share, float):
             # Along the bottom of the card, under the text.
-            track = QRect(box.left(), rect.bottom() - 5, rect.right() - 16 - box.left(), 2)
+            track = QRect(box.left(), rect.bottom() - 5, rect.right() - 12 - box.left(), 2)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(p.border))
             painter.drawRect(track)

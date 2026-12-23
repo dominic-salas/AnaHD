@@ -22,7 +22,7 @@ class Wipe(QWidget):
         self._split = 0.5
         self._message = "Pick a clip to compare"
         self.palette_ = theme.DARK
-        self.fonts = theme.Fonts("Segoe UI", "Consolas", None)
+        self.fonts = theme.Fonts()
 
     def show_pair(self, before: QPixmap | None, after: QPixmap | None, message: str = "") -> None:
         self._before, self._after, self._message = before, after, message
@@ -62,10 +62,9 @@ class Wipe(QWidget):
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         painter.fillRect(self.rect(), QColor(p.surface))
         box = self._picture()
-        mono = theme.mono_font(self.fonts, 8)
-        painter.setFont(mono)
+        painter.setFont(theme.text_font(self.fonts.sans, 10))
         if self._before is None and self._after is None:
-            painter.setPen(QColor(p.faint))
+            painter.setPen(QColor(p.muted))
             painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self._message)
             painter.end()
             return
@@ -83,7 +82,7 @@ class Wipe(QWidget):
             painter.restore()
         else:
             painter.fillRect(right, QColor(p.surface_2))
-            painter.setPen(QColor(p.faint))
+            painter.setPen(QColor(p.muted))
             painter.drawText(
                 right, Qt.AlignmentFlag.AlignCenter, self._message or "Not cleaned yet"
             )
@@ -92,19 +91,21 @@ class Wipe(QWidget):
         painter.setBrush(QColor("#ffffff"))
         painter.drawEllipse(QPointF(cut, box.center().y()), 5, 5)
 
-        def tag(text: str, left: bool) -> None:
-            width = painter.fontMetrics().horizontalAdvance(text) + 14
-            x = box.left() + 10 if left else box.right() - width - 10
-            r = QRectF(x, box.top() + 10, width, 20)
+        painter.setFont(theme.text_font(self.fonts.sans, 9.5, 600))
+
+        def tag(text: str, left: bool, fill: QColor, ink: QColor) -> None:
+            width = painter.fontMetrics().horizontalAdvance(text) + 16
+            x = box.left() + 12 if left else box.right() - width - 12
+            r = QRectF(x, box.top() + 12, width, 24)
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(0, 0, 0, 166))
-            painter.drawRect(r)
-            painter.setPen(QColor("#ffffff"))
+            painter.setBrush(fill)
+            painter.drawRoundedRect(r, theme.MEDIA, theme.MEDIA)
+            painter.setPen(ink)
             painter.drawText(r, Qt.AlignmentFlag.AlignCenter, text)
 
-        tag("Before · plain upscale", True)
+        tag("Before · plain upscale", True, QColor(0, 0, 0, 166), QColor("#ffffff"))
         if self._after is not None:
-            tag("After · AnaHD", False)
+            tag("After · AnaHD", False, QColor(p.accent), QColor(p.on_accent))
         painter.end()
 
 
@@ -144,7 +145,7 @@ class Preview(QWidget):
         self.slider.sliderReleased.connect(self._released)
         self.slider.valueChanged.connect(self._changed)
         self.time = QLabel()
-        self.time.setProperty("role", "caption")
+        self.time.setProperty("role", "data")
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.addWidget(self.slider, 1)

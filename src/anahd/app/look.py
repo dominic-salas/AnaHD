@@ -1,5 +1,6 @@
 """Things drawn in code, so no image or font file has to ship: the app icon, the
-dot-matrix title and the status dot (after FPV Editor's), in dvsalas.com's colours."""
+dot-matrix title and the status dot (after FPV Editor's), in dvsalas.com's colours.
+Red is the HD half: what AnaHD makes of a recording."""
 
 from __future__ import annotations
 
@@ -7,24 +8,26 @@ from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPaintEvent, QPen, QPixmap
 from PySide6.QtWidgets import QWidget
 
+from anahd.app.theme import DARK
+
 SIZES = (16, 24, 32, 48, 64, 128, 256)
 
 
 def icon_pixmap(size: int) -> QPixmap:
-    """A rounded tile: broken analog scan lines on the left turn into a clean picture on
-    the right, with a white "HD" bar across."""
+    """A tile: broken grey analog scan lines on the left turn into a clean picture, in red,
+    on the right."""
     pixmap = QPixmap(size, size)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     s = float(size)
     gradient = QLinearGradient(0, 0, s, s)
-    gradient.setColorAt(0.0, QColor("#2a2a2a"))
-    gradient.setColorAt(1.0, QColor("#121212"))
+    gradient.setColorAt(0.0, QColor(DARK.surface_2))
+    gradient.setColorAt(1.0, QColor(DARK.bg))
     painter.setPen(Qt.PenStyle.NoPen)
     painter.setBrush(gradient)
     tile = QRectF(0.04 * s, 0.04 * s, 0.92 * s, 0.92 * s)
-    painter.drawRoundedRect(tile, 0.2 * s, 0.2 * s)
+    painter.drawRoundedRect(tile, 0.1 * s, 0.1 * s)
     # Scan lines, ragged on the left (analog), straight and even towards the right.
     lines = 5 if size < 48 else 7
     top, bottom = 0.22 * s, 0.78 * s
@@ -33,9 +36,9 @@ def icon_pixmap(size: int) -> QPixmap:
     for i in range(lines):
         y = top + i * step - height / 2
         jag = (0.06, -0.04, 0.09, -0.07, 0.03, 0.08, -0.05)[i % 7] * s
-        painter.setBrush(QColor(242, 169, 59, 150 if i % 2 else 210))
+        painter.setBrush(QColor(DARK.muted if i % 2 else DARK.heading))
         painter.drawRect(QRectF(0.16 * s + jag, y, 0.34 * s - jag, height))
-        painter.setBrush(QColor(237, 237, 237, 235))
+        painter.setBrush(QColor(DARK.accent))
         painter.drawRect(QRectF(0.52 * s, y, 0.32 * s, height))
     painter.end()
     return pixmap
@@ -70,8 +73,8 @@ class DotTitle(QWidget):
         self._text = text.lower()
         self._accent_letters = accent
         self._cell = cell
-        self._colour = QColor("#ededed")
-        self._accent = QColor("#f2a93b")
+        self._colour = QColor(DARK.heading)
+        self._accent = QColor(DARK.accent)
         self.setFixedSize((6 * len(self._text) - 1) * cell, ROWS * cell)
 
     def set_colours(self, colour: str, accent: str) -> None:
@@ -102,8 +105,8 @@ class StatusDot(QWidget):
     def __init__(self) -> None:
         super().__init__()
         self.setFixedSize(10, 10)
-        self._idle = QColor("#8c8c8c")
-        self._accent = QColor("#f2a93b")
+        self._idle = QColor(DARK.muted)
+        self._accent = QColor(DARK.accent)
         self._busy = False
         self._phase = 0
         self._timer = QTimer(self)
@@ -146,11 +149,15 @@ class Spinner(QWidget):
         self.setFixedSize(22, 22)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self._angle = 0
-        self._colour = QColor("#f2a93b")
+        self._colour = QColor(DARK.accent)
         self._timer = QTimer(self)
         self._timer.setInterval(40)
         self._timer.timeout.connect(self._tick)
         self.hide()
+
+    def set_colour(self, colour: str) -> None:
+        self._colour = QColor(colour)
+        self.update()
 
     def spin(self, on: bool) -> None:
         if on:

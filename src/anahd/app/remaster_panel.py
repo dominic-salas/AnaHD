@@ -68,7 +68,7 @@ class RemasterPanel(QScrollArea):
         body = QWidget()
         column = QVBoxLayout(body)
         column.setContentsMargins(0, 0, 8, 0)
-        column.setSpacing(6)
+        column.setSpacing(4)
         items = schema()
         self.sections: dict[str, QWidget] = {}
         for group in GROUPS:
@@ -78,10 +78,10 @@ class RemasterPanel(QScrollArea):
             info = GROUP_INFO.get(group, {"title": group})
             header = QPushButton()
             header.setProperty("flat", True)
-            header.setStyleSheet("text-align: left; padding: 8px 2px 4px 2px;")
+            header.setStyleSheet("text-align: left; padding: 8px 0 4px 0;")
             section = QWidget()
             rows = QVBoxLayout(section)
-            rows.setContentsMargins(0, 0, 0, 6)
+            rows.setContentsMargins(0, 0, 0, 8)
             rows.setSpacing(4)
             for item in members:
                 rows.addWidget(self._build(item))
@@ -145,7 +145,7 @@ class RemasterPanel(QScrollArea):
     def _cost(self, item: dict[str, Any]) -> QLabel:
         """The setting's speed cost, filled in by :meth:`set_costs` (hidden until then)."""
         label = QLabel()
-        label.setProperty("role", "caption")
+        label.setProperty("role", "data")
         label.hide()
         self._costs[item["name"]] = label
         return label
@@ -165,7 +165,7 @@ class RemasterPanel(QScrollArea):
         top = QHBoxLayout()
         label = QLabel(str(item["label"]))
         value = QLabel()
-        value.setProperty("role", "caption")
+        value.setProperty("role", "data")
         top.addWidget(label)
         top.addStretch(1)
         slider = QSlider(Qt.Orientation.Horizontal)
@@ -181,7 +181,7 @@ class RemasterPanel(QScrollArea):
         top.addWidget(value)
         rows = QWidget()
         rlay = QVBoxLayout(rows)
-        rlay.setContentsMargins(18 if box else 0, 0, 0, 0)
+        rlay.setContentsMargins(24 if box else 0, 0, 0, 0)
         rlay.setSpacing(0)
         rlay.addLayout(top)
         rlay.addWidget(slider)
@@ -245,7 +245,7 @@ class RemasterPanel(QScrollArea):
         label = QLabel(str(item["label"]))
         row = QWidget()
         rlay = QHBoxLayout(row)
-        rlay.setContentsMargins(18 if box else 0, 0, 0, 0)
+        rlay.setContentsMargins(24 if box else 0, 0, 0, 0)
         if box is None:
             rlay.addWidget(label)
         rlay.addWidget(combo, 1)
