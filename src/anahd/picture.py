@@ -36,6 +36,10 @@ class PictureConfig:
     glyph_level: int = 160
     glyph_outline: int = 70
     glyph_presence: float = 0.08
+    # The same strokes in one frame, inside an element that is known to be there: washed-out
+    # ones count too, since they must also hold still (gpu.pipeline.held_strokes).
+    held_level: int = 120
+    held_outline: int = 45
     # Other burned-in overlays (logos, crosshair): unchanging and detailed.
     static_stability: float = 0.8
     static_change: int = 10

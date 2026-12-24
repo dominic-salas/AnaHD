@@ -257,6 +257,18 @@ LivePicture = Callable[[bytes, bytes, int, int], None]
 REPORT_EVERY = 30  # frames
 
 
+def leftovers(out: Path) -> list[Path]:
+    """The unfinished files a stopped :func:`render` of ``out`` can leave behind: the render,
+    its parts (joined later, or each its own output), their sound and the join list."""
+    if not out.parent.is_dir():
+        return []
+    stem, ext = re.escape(out.stem), re.escape(out.suffix)
+    name = re.compile(
+        rf"{stem}(?:(?:_part\d+)?\.partial|\.part\d+)(?:\.sound)?{ext}|{stem}\.parts\.txt"
+    )
+    return [p for p in out.parent.iterdir() if name.fullmatch(p.name)]
+
+
 def print_progress(done: int, total: int | None, rate: float) -> None:
     line = f"{done} frames, {rate:.1f} fps"
     if total:

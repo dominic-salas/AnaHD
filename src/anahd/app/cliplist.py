@@ -11,6 +11,7 @@ from PySide6.QtGui import (
     QDragEnterEvent,
     QDragMoveEvent,
     QDropEvent,
+    QFontMetrics,
     QPainter,
     QPaintEvent,
     QPen,
@@ -155,19 +156,13 @@ class ClipCard(QStyledItemDelegate):
         metrics = painter.fontMetrics()
         painter.setPen(QColor(p.muted))
         details = str(index.data(DETAILS) or "Reading...")
-        if metrics.horizontalAdvance(details) > width:
-            details = details.replace("   ", "  ")  # tighter, before cutting anything off
-        painter.drawText(
-            lines[1], left, metrics.elidedText(details, Qt.TextElideMode.ElideRight, width)
-        )
+        painter.drawText(lines[1], left, fit_text(details, metrics, width))
         status = str(index.data(STATUS) or "")
         problem = index.data(PROBLEM)
         painter.setFont(theme.text_font(self.fonts.sans, 10, 600 if problem else 400))
         metrics = painter.fontMetrics()
         painter.setPen(QColor({"warning": p.warning, "error": p.error}.get(problem, p.text)))
-        painter.drawText(
-            lines[2], left, metrics.elidedText(status, Qt.TextElideMode.ElideRight, width)
-        )
+        painter.drawText(lines[2], left, fit_text(status, metrics, width))
 
         share = index.data(SHARE)
         if isinstance(share, float):
@@ -179,6 +174,21 @@ class ClipCard(QStyledItemDelegate):
             painter.setBrush(QColor(p.accent))
             painter.drawRect(QRect(track.left(), track.top(), round(track.width() * share), 2))
         painter.restore()
+
+
+def fit_text(text: str, metrics: QFontMetrics, width: int) -> str:
+    """``text`` in ``width`` pixels. Its items (three spaces apart) move closer first, then
+    the middle ones go (the first and last matter most: length and fps, share and time
+    left), and only then is it cut off."""
+    if metrics.horizontalAdvance(text) <= width:
+        return text
+    items = text.split("   ")
+    while len(items) > 2 and metrics.horizontalAdvance("  ".join(items)) > width:
+        del items[len(items) // 2]
+    text = "  ".join(items)
+    if metrics.horizontalAdvance(text) <= width:  # elidedText can cut an exact fit
+        return text
+    return metrics.elidedText(text, Qt.TextElideMode.ElideRight, width)
 
 
 def fit_cards(view: QListWidget) -> None:

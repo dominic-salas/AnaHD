@@ -15,7 +15,7 @@ from anahd.errors import AnaHDError
 from anahd.media import NO_WINDOW, Crop, probe, require
 from anahd.origin import judge
 from anahd.picture import output_size
-from anahd.pipeline import Options, measure
+from anahd.pipeline import MeasureStopped, Options, measure
 
 THUMB_HEIGHT = 126
 
@@ -70,6 +70,7 @@ class FrameReader(QThread):
         super().__init__(parent)
         self._jobs: queue.Queue[tuple[str, tuple[object, ...]] | None] = queue.Queue()
         self._crops: dict[Path, Crop] = {}
+        self._stopping = False
 
     def set_crop(self, path: Path, crop: Crop) -> None:
         self._crops[path] = crop  # from the worker, so no second measurement
@@ -91,6 +92,7 @@ class FrameReader(QThread):
         self._jobs.put(("still", (path, seconds)))
 
     def stop(self) -> None:
+        self._stopping = True
         self._jobs.put(None)
         self.wait()
 
@@ -125,12 +127,15 @@ class FrameReader(QThread):
                     self.still.emit(Still(path, seconds, png))  # type: ignore[arg-type]
                 else:
                     self._pair(*args)  # type: ignore[arg-type]
+            except MeasureStopped:
+                if kind == "check":
+                    waiting["check"].insert(0, args)  # what the user looks at goes first
             except (AnaHDError, OSError) as exc:
                 self.failed.emit(args[0], str(exc))
 
     def _check(self, path: Path) -> None:
         info = probe(path)
-        meas = measure(path, info, Options())
+        meas = measure(path, info, Options(), stop=lambda: not self._jobs.empty())
         self._crops.setdefault(path, meas.crop)
         self.checked.emit(path, judge(info, meas))
         self.hinted.emit(path, hint_for(info, meas.size))
@@ -156,7 +161,7 @@ class FrameReader(QThread):
         info = probe(path)
         crop = self._crops.get(path)
         if crop is None:
-            crop = measure(path, info, Options()).crop
+            crop = measure(path, info, Options(), stop=lambda: self._stopping).crop
             self._crops[path] = crop
         w, h = output_size(crop, sar=info.sar, frame=(info.width, info.height))
         before = grab(path, src_seconds, f"{crop.filter},scale={w}:{h}:flags=lanczos,setsar=1")

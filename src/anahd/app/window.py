@@ -13,6 +13,7 @@ Closing it with nothing being cleaned quits completely. AnaHD never quits by its
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -95,6 +96,7 @@ BUSY_HEADING = "Preview · before / after paused while cleaning"
 START_S = 9.0  # a queued clip's start-up (measuring, loading the models)
 
 
+CLEANED = "cleaned"  # settings group: how each output was made (cuts, picture area)
 SPEED_RATIOS = "speed_ratio"  # settings group: this machine's measured speed ratios
 
 
@@ -201,6 +203,17 @@ def clock(seconds: float) -> str:
     return f"{int(seconds // 60)}:{int(seconds % 60):02d}"
 
 
+def output_details(clip: Clip, out: Path, part: int | None) -> str:
+    """A cleaned file's own length and size on disk (not its recording's)."""
+    try:
+        size = QLocale().formattedDataSize(
+            out.stat().st_size, 1, QLocale.DataSizeFormat.DataSizeTraditionalFormat
+        )
+    except OSError:
+        return "File moved or deleted"
+    return f"{clock(clip.output_length(part))}   {size}" if clip.duration > 0 else size
+
+
 def split_page(left: QWidget, right: QWidget, stretch: tuple[int, int]) -> Page:
     split = QSplitter(Qt.Orientation.Horizontal)
     split.addWidget(left)
@@ -250,7 +263,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle(f"AnaHD {__version__}")
         self.setWindowIcon(app_icon())
-        self.resize(1320, 820)
+        self.resize(1500, 820)  # room for the cut editor's row, so the window never widens itself
         self.setAcceptDrops(True)
         self._settings = settings
         self._fonts = theme.load_fonts()
@@ -598,6 +611,9 @@ class MainWindow(QMainWindow):
             clip = Clip(key, item)
             clip.take = latest_take(key, self._out_dir())
             self._clips[key] = clip
+            clip.cuts, crop = self._recall(clip)
+            if crop is not None:
+                self._reader.set_crop(key, crop)
             self._mark_existing(clip)
             self._reader.probe(key)
         if self._list.count() and not self._list.selectedItems():
@@ -654,11 +670,37 @@ class MainWindow(QMainWindow):
         targets = self._targets(clip)
         if all(t.is_file() for t in targets):
             clip.state, clip.output, clip.outputs = DONE, targets[0], targets
-            clip.cleaned_cuts = list(clip.cuts) if len(targets) > 1 else []
+            clip.cleaned_cuts = list(clip.cuts) if len(targets) > 1 else self._recall(clip)[0]
             self._set_status(clip, "Done  (output exists)")
         elif clip.state == DONE:
             clip.state, clip.output, clip.outputs = WAITING, None, []
             self._set_status(clip, "")
+
+    def _remember(self, clip: Clip, crop: Crop) -> None:
+        """Keep how ``clip`` was cleaned, so its comparison lines up after a restart too."""
+        record = {
+            "files": [str(p) for p in clip.outputs],
+            "cuts": clip.cleaned_cuts,
+            "crop": [crop.x, crop.y, crop.width, crop.height],
+        }
+        self._settings.setValue(self._record_key(clip), json.dumps(record))
+
+    def _record_key(self, clip: Clip) -> str:
+        name = str(self._target(clip)).replace("/", "|").replace("\\", "|")
+        return f"{CLEANED}/{name}"
+
+    def _recall(self, clip: Clip) -> tuple[list[Cut], Crop | None]:
+        """The cuts and picture area ``clip``'s present output was made with ([] and None
+        when unknown, or when its files are gone)."""
+        try:
+            record = json.loads(str(self._settings.value(self._record_key(clip), "")))
+            if not all(Path(f).is_file() for f in record["files"]):
+                return [], None
+            cuts = [(float(a), float(b)) for a, b in record["cuts"]]
+            x, y, w, h = (int(v) for v in record["crop"])
+        except (ValueError, TypeError, KeyError):
+            return [], None  # nothing kept, or a broken value
+        return cuts, Crop(x, y, w, h)
 
     def _set_status(
         self, clip: Clip, text: str, share: float | None = None, problem: str = ""
@@ -676,6 +718,8 @@ class MainWindow(QMainWindow):
         pixmap = pixmap_from_png(thumb)
         if pixmap is not None:
             clip.item.setData(THUMB, pixmap)
+        if clip.state == WAITING and clip.cuts:
+            self._mark_existing(clip)  # the parts it has files for need its length
         if self._selected() is clip:
             self._load_clip(clip)
         picked = self._result()
@@ -1185,6 +1229,7 @@ class MainWindow(QMainWindow):
             self._set_status(clip, f"Done   {clock(took)}   {frames / max(took, 1e-6):.1f} fps")
             clip.item.setToolTip(notes)
             self._reader.set_crop(path, Crop(*crop))
+            self._remember(clip, Crop(*crop))
         self._live.pop(path, None)
         self._next()
         if clip is not None and self._selected() is clip:
@@ -1287,9 +1332,9 @@ class MainWindow(QMainWindow):
         files = self._result_files()
         shown = [str(self._results.item(i).data(PATH)) for i in range(self._results.count())]
         if shown == [str(out) for _, out, _ in files]:
-            for i, (c, _, _) in enumerate(files):
-                for role in (DETAILS, THUMB):
-                    self._results.item(i).setData(role, c.item.data(role))
+            for i, (c, out, part) in enumerate(files):
+                self._results.item(i).setData(DETAILS, output_details(c, out, part))
+                self._results.item(i).setData(THUMB, c.item.data(THUMB))
             return
         selected = self._result()
         self._results.blockSignals(True)
@@ -1297,7 +1342,7 @@ class MainWindow(QMainWindow):
         for c, out, part in files:
             item = QListWidgetItem()
             item.setData(PATH, str(out))
-            item.setData(DETAILS, c.item.data(DETAILS))
+            item.setData(DETAILS, output_details(c, out, part))
             item.setData(THUMB, c.item.data(THUMB))
             item.setData(STATUS, f"Part {part + 1}" if part is not None else "")
             self._results.addItem(item)
@@ -1525,8 +1570,8 @@ class MainWindow(QMainWindow):
         tests/test_app.py fails if any other code path calls this or quits the app."""
         self._quitting = True
         self._settings.setValue("geometry", self.saveGeometry())
+        self.hide()  # at once: the threads may need a moment to stop
         self._shutdown()
-        self.hide()
         QApplication.quit()
 
     def _shutdown(self) -> None:

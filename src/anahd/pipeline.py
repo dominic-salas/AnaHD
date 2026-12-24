@@ -80,11 +80,23 @@ class Measured:
     osd_regions: np.ndarray | None = None  # bool: where overlays may be (detect_osd_regions)
 
 
-def _samples(src: Path, info: VideoInfo, opts: Options) -> list[np.ndarray]:
+class MeasureStopped(Exception):
+    """``measure`` was told to stop."""
+
+
+def _samples(
+    src: Path, info: VideoInfo, opts: Options, stop: Callable[[], bool] | None = None
+) -> list[np.ndarray]:
     """About SAMPLES luma frames spread over the recording. Keyframes are used when there
     are enough of them (a long flight: no full decode needed), else frames at even times."""
+
+    def luma(frame: Frame) -> np.ndarray:
+        if stop is not None and stop():
+            raise MeasureStopped
+        return _full_range(frame, info).y.copy()
+
     keys = [
-        _full_range(f, info).y.copy()
+        luma(f)
         for f in read_frames(src, info, start=opts.start, duration=opts.duration, keyframes=True)
     ]
     if len(keys) >= SAMPLES:
@@ -93,13 +105,17 @@ def _samples(src: Path, info: VideoInfo, opts: Options) -> list[np.ndarray]:
     span = opts.duration if opts.duration is not None else max(info.duration - (opts.start or 0), 1)
     every = max(span / SAMPLES, 1.0 / 60.0)
     return [
-        _full_range(f, info).y.copy()
+        luma(f)
         for f in read_frames(src, info, start=opts.start, duration=opts.duration, every=every)
     ]
 
 
-def measure(src: Path, info: VideoInfo, opts: Options) -> Measured:
-    samples = _samples(src, info, opts)
+def measure(
+    src: Path, info: VideoInfo, opts: Options, stop: Callable[[], bool] | None = None
+) -> Measured:
+    """The recording's picture area, OSD and levels. ``stop`` is asked at every frame read:
+    once it says True, :class:`MeasureStopped` is raised."""
+    samples = _samples(src, info, opts, stop)
     crop = detect_crop(samples)
     cropped = [s[crop.y : crop.y + crop.height, crop.x : crop.x + crop.width] for s in samples]
     # An analog picture holds at most ~480 lines: a taller file (an upscaled re-upload) is

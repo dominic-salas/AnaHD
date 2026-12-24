@@ -53,7 +53,7 @@ TensorRT (below) is the one optional extra and is not part of the installer.
   virtual machines running at the same time can use that up; AnaHD then retries the clip
   once and tells you if it still could not finish.
 - About 5 GB of disk for the app, and room for the outputs (H.264 at high quality: a
-  3-minute flight comes out at about 0.8 GB).
+  3-minute flight comes out at about 0.8 GB in 4:3, 2 GB in 16:9).
 
 ## Use
 

@@ -27,7 +27,7 @@ from PySide6.QtCore import (
     Qt,
     QTimer,
 )
-from PySide6.QtGui import QCloseEvent, QColor, QImage, QPainter, QStandardItemModel
+from PySide6.QtGui import QCloseEvent, QColor, QFontMetrics, QImage, QPainter, QStandardItemModel
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
@@ -39,7 +39,7 @@ from PySide6.QtWidgets import (
 )
 
 from anahd.app import worker
-from anahd.app.cliplist import CARD_HEIGHT, DETAILS, PATH, SHARE, STATUS, ClipCard
+from anahd.app.cliplist import CARD_HEIGHT, DETAILS, PATH, SHARE, STATUS, ClipCard, fit_text
 from anahd.app.preview import Wipe
 from anahd.app.timeline import Timeline, skip_cuts
 from anahd.app.window import (
@@ -54,7 +54,8 @@ from anahd.app.window import (
     SideButtons,
     videos_in,
 )
-from anahd.cli import latest_take, next_take
+from anahd.cli import latest_take, leftovers, next_take
+from anahd.media import Crop
 from anahd.remaster import RemasterParams
 
 
@@ -158,6 +159,58 @@ def test_a_copy_numbered_like_a_second_cleaning_is_its_own_recording(tmp_path: P
     assert next_take(tmp_path / "flight.mp4") == 3
     (tmp_path / "AnaHD_flight (3)_part1.mp4").write_bytes(b"x")
     assert next_take(tmp_path / "flight.mp4") == 4  # a take in parts counts too
+
+
+def test_cuts_line_up_again_after_a_restart(qapp: QApplication, tmp_path: Path) -> None:
+    """The comparison of a clip cleaned with a cut shows the same moments in a new run."""
+    flight = tmp_path / "flight.mp4"
+    flight.write_bytes(b"x")
+    ini = str(tmp_path / "s.ini")
+    first = MainWindow(QSettings(ini, QSettings.Format.IniFormat))
+    first.add_paths([flight])
+    clip = first._clips[flight.resolve()]
+    out = tmp_path / "AnaHD_flight.mp4"
+    out.write_bytes(b"cleaned")
+    clip.state, clip.output, clip.outputs = CLEANING, out, [out]
+    clip.cleaned_cuts = [(0.0, 4.0)]
+    first._finished(clip.path, (120, 5.0, (162, 0, 956, 720), ""))
+    first._quitting = True
+    first._shutdown()
+
+    second = MainWindow(QSettings(ini, QSettings.Format.IniFormat))
+    second.add_paths([flight])
+    again = second._clips[flight.resolve()]
+    again.duration = 20.0
+    assert again.state == DONE and again.out_to_src(1.0) == pytest.approx(5.0)
+    assert second._reader._crops[again.path] == Crop(162, 0, 956, 720)  # not measured again
+    out.unlink()
+    assert second._recall(again) == ([], None)  # the output is gone: nothing to line up
+    second._quitting = True
+    second._shutdown()
+
+
+def test_stop_removes_every_unfinished_file_and_nothing_else(tmp_path: Path) -> None:
+    out = tmp_path / "AnaHD_flight.mp4"
+    unfinished = {
+        "AnaHD_flight.partial.mp4",
+        "AnaHD_flight.partial.sound.mp4",
+        "AnaHD_flight.part0.mp4",
+        "AnaHD_flight_part2.partial.mp4",
+        "AnaHD_flight.parts.txt",
+    }
+    kept = {"flight.mp4", "AnaHD_flight.mp4", "AnaHD_flight_part1.mp4", "AnaHD_flight (2).mp4"}
+    kept |= {"AnaHD_flight (2).partial.mp4", "AnaHD_flight2.part0.mp4"}
+    for name in unfinished | kept:
+        (tmp_path / name).write_bytes(b"x")
+    assert {p.name for p in leftovers(out)} == unfinished
+
+
+def test_a_narrow_card_keeps_the_first_and_last_item(qapp: QApplication) -> None:
+    metrics = QFontMetrics(qapp.font())
+    text = "45%   12.5 fps   5:20 left"
+    assert fit_text(text, metrics, 1000) == text
+    narrow = metrics.horizontalAdvance("45%  5:20 left")
+    assert fit_text(text, metrics, narrow) == "45%  5:20 left"
 
 
 def test_a_failure_says_why_on_the_page(window: MainWindow, tmp_path: Path) -> None:
