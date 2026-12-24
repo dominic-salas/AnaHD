@@ -170,8 +170,8 @@ OSD into the recording, those clips will not be flagged and will be cleaned like
 
 Measured on synthetic recordings with a known clean picture (see `tests/`):
 - **Very fast rolls** (a 720°/s flip): the motion is kept exactly (no smoothing or lag),
-  but hard edges smear and fine texture flattens, a little worse than a plain upscale. At
-  180°/s AnaHD is clearly better than plain.
+  but hard edges smear and fine texture flattens. It still measures closer to the true
+  picture than a plain upscale (31.8 against 29.8 dB); at 180°/s it is clearly better.
 - **Faint dark halos** along hard edges with the Learned cleaning.
 - Breakup lasting more than 3 frames is not rebuilt; whole frames rebuilt during fast moves
   can look painted.

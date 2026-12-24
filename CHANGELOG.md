@@ -7,15 +7,16 @@
 - **A cleaned clip can be cleaned again.** "Clean again", on the Clips and Results pages,
   unlocks a finished clip's settings and cuts and writes a new file, `AnaHD_<name> (2).mp4`.
   Before, the only way was to delete or move the finished file. The earlier file is kept.
-- **OSD numbers stay whole.** A digit or decimal point that none of the frames sampled at the
-  start showed was cleaned like the picture, or taken for sparkle and removed, mostly in
-  16:9 recordings. A stroke that holds still from frame to frame is now kept as recorded.
+- **OSD numbers stay whole in 16:9 recordings.** The OSD finder left out large blocks of
+  readouts, a line touching the bright top edge of the picture, and lone decimal points, so
+  strokes in them were cleaned away ("41.85" could come out as "41 85"). It now finds them.
 - **Before/after lines up after a restart.** The cuts and picture area each output was made
   with are remembered, so a clip with cuts compares the same moments, and at once.
 - **Stop leaves nothing behind.** On a clip with cuts it left an unfinished `.part0.mp4`.
 - The window closes at once, no longer widens itself while you work, and clip cards keep the
   frame rate and time left in view. Results cards show the cleaned file's length and size.
-- **A failed clip says why on the page** instead of only in a tooltip.
+- **A failed clip says why on the page** instead of only in a tooltip, and a missing or
+  write-protected output folder is named instead of a bare system error.
 - Clearer wording: what TensorRT gains (about 5%), why a clip's cuts are locked, and the
   Results page says it is reading a clip instead of asking for one to be picked.
 - **The app follows dvsalas.com's new look.** Near-black and warm off-white surfaces, smaller

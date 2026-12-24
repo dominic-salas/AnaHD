@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from anahd import cli
 from anahd.app import worker
 from anahd.app.cliplist import CARD_HEIGHT, DETAILS, PATH, SHARE, STATUS, ClipCard, fit_text
 from anahd.app.preview import Wipe
@@ -55,6 +56,7 @@ from anahd.app.window import (
     videos_in,
 )
 from anahd.cli import latest_take, leftovers, next_take
+from anahd.errors import AnaHDError
 from anahd.media import Crop
 from anahd.remaster import RemasterParams
 
@@ -211,6 +213,16 @@ def test_a_narrow_card_keeps_the_first_and_last_item(qapp: QApplication) -> None
     assert fit_text(text, metrics, 1000) == text
     narrow = metrics.horizontalAdvance("45%  5:20 left")
     assert fit_text(text, metrics, narrow) == "45%  5:20 left"
+
+
+def test_an_unusable_output_folder_is_no_crash_and_is_named(tmp_path: Path) -> None:
+    flight = tmp_path / "flight.mp4"
+    flight.write_bytes(b"x")
+    gone = tmp_path / "unplugged"
+    assert latest_take(flight, gone) == 1 and leftovers(gone / "AnaHD_flight.mp4") == []
+    args = cli._parser().parse_args([str(flight)])
+    with pytest.raises(AnaHDError, match="unplugged"):
+        cli.render(flight, gone / "AnaHD_flight.mp4", args)
 
 
 def test_a_failure_says_why_on_the_page(window: MainWindow, tmp_path: Path) -> None:

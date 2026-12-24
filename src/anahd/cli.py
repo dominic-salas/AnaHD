@@ -55,14 +55,21 @@ def take_output(out: Path, take: int) -> Path:
     return out if take <= 1 else out.with_name(f"{out.stem} ({take}){out.suffix}")
 
 
+def _listed(folder: Path) -> list[Path]:
+    """What is in ``folder``; nothing when it is missing or may not be read (cleaning into it
+    then fails with the reason)."""
+    try:
+        return list(folder.iterdir())
+    except OSError:
+        return []
+
+
 def _takes(src: Path, out_dir: Path | None) -> set[int]:
     """The takes of ``src`` that have a file, whole or in parts. A number that belongs to
     another recording (x (2).mp4 next to x.mp4, a Windows copy) counts as none of them."""
     out = default_output(src, out_dir)
     name = re.compile(re.escape(out.stem) + r"(?: \((\d+)\))?(?:_part\d+)?\.mp4", re.IGNORECASE)
-    if not out.parent.is_dir():
-        return set()
-    found = {int(m[1] or 1) for p in out.parent.iterdir() if (m := name.fullmatch(p.name))}
+    found = {int(m[1] or 1) for p in _listed(out.parent) if (m := name.fullmatch(p.name))}
     return {n for n in found if n == 1 or not _other_recording(src, n)}
 
 
@@ -260,13 +267,11 @@ REPORT_EVERY = 30  # frames
 def leftovers(out: Path) -> list[Path]:
     """The unfinished files a stopped :func:`render` of ``out`` can leave behind: the render,
     its parts (joined later, or each its own output), their sound and the join list."""
-    if not out.parent.is_dir():
-        return []
     stem, ext = re.escape(out.stem), re.escape(out.suffix)
     name = re.compile(
         rf"{stem}(?:(?:_part\d+)?\.partial|\.part\d+)(?:\.sound)?{ext}|{stem}\.parts\.txt"
     )
-    return [p for p in out.parent.iterdir() if name.fullmatch(p.name)]
+    return [p for p in _listed(out.parent) if name.fullmatch(p.name)]
 
 
 def print_progress(done: int, total: int | None, rate: float) -> None:
@@ -317,6 +322,8 @@ def render(
         raise AnaHDError(f"{src} not found")
     if out.resolve() == src.resolve():
         raise AnaHDError("the output must not replace the recording")
+    if not out.parent.is_dir():
+        raise AnaHDError(f"the output folder {out.parent} is missing or cannot be opened")
     cuts = list(getattr(args, "cut", None) or [])
     if cuts and (args.start or args.duration):
         raise AnaHDError("--cut does not mix with --start/--duration (cut the start instead)")
