@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import gc
+import re
 import subprocess
 import sys
 import time
@@ -47,6 +48,39 @@ def is_output(path: Path) -> bool:
 
 def default_output(src: Path, out_dir: Path | None = None) -> Path:
     return (out_dir or src.parent) / f"{PREFIX}{src.stem}.mp4"
+
+
+def take_output(out: Path, take: int) -> Path:
+    """``out`` for the ``take``-th cleaning of a recording: AnaHD_x.mp4, AnaHD_x (2).mp4, ..."""
+    return out if take <= 1 else out.with_name(f"{out.stem} ({take}){out.suffix}")
+
+
+def _takes(src: Path, out_dir: Path | None) -> set[int]:
+    """The takes of ``src`` that have a file, whole or in parts. A number that belongs to
+    another recording (x (2).mp4 next to x.mp4, a Windows copy) counts as none of them."""
+    out = default_output(src, out_dir)
+    name = re.compile(re.escape(out.stem) + r"(?: \((\d+)\))?(?:_part\d+)?\.mp4", re.IGNORECASE)
+    if not out.parent.is_dir():
+        return set()
+    found = {int(m[1] or 1) for p in out.parent.iterdir() if (m := name.fullmatch(p.name))}
+    return {n for n in found if n == 1 or not _other_recording(src, n)}
+
+
+def _other_recording(src: Path, take: int) -> bool:
+    return src.with_name(f"{src.stem} ({take}){src.suffix}").exists()
+
+
+def latest_take(src: Path, out_dir: Path | None = None) -> int:
+    """The newest take of ``src`` there is a file for; 1 when it was never cleaned."""
+    return max(_takes(src, out_dir), default=1)
+
+
+def next_take(src: Path, out_dir: Path | None = None) -> int:
+    """The number for cleaning ``src`` once more: no file has it, whole or in parts."""
+    take = latest_take(src, out_dir) + 1
+    while _other_recording(src, take):
+        take += 1
+    return take
 
 
 def partial_output(out: Path) -> Path:

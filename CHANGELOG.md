@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## 0.2.1 (unreleased)
+
+- **A cleaned clip can be cleaned again.** "Clean again", on the Clips and Results pages,
+  unlocks a finished clip's settings and cuts and writes a new file, `AnaHD_<name> (2).mp4`.
+  Before, the only way was to delete or move the finished file. The earlier file is kept.
+- **A failed clip says why on the page** instead of only in a tooltip.
+- Clearer wording: what TensorRT gains (about 5%), why a clip's cuts are locked, and the
+  Results page says it is reading a clip instead of asking for one to be picked.
 - **The app follows dvsalas.com's new look.** Near-black and warm off-white surfaces, smaller
   corners, Sofia Sans and Martian Mono, neutral sliders and buttons. Red now marks only what
   is being cleaned or what AnaHD made. Warnings and cut sections stay amber, and failures have

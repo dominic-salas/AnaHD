@@ -48,7 +48,7 @@ class TensorRTNotice(QFrame):
         self.setFixedHeight(40)
         self._text = QLabel(
             "TensorRT (free, from NVIDIA) was not found. AnaHD works without it; "
-            "with it the optional upscaler runs faster."
+            "with it, longer clips clean about 5% faster."
         )
         self._text.setProperty("role", "caption")
         self._get = _flat("Download TensorRT (2.2 GB)")
