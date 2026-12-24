@@ -15,8 +15,8 @@
 - **Stop leaves nothing behind.** On a clip with cuts it left an unfinished `.part0.mp4`.
 - The window closes at once, no longer widens itself while you work, and clip cards keep the
   frame rate and time left in view. Results cards show the cleaned file's length and size.
-- **A failed clip says why on the page** instead of only in a tooltip, and a missing or
-  write-protected output folder is named instead of a bare system error.
+- **A failed clip says why on the page** instead of only in a tooltip, and a missing output
+  folder is named instead of a bare system error.
 - Clearer wording: what TensorRT gains (about 5%), why a clip's cuts are locked, and the
   Results page says it is reading a clip instead of asking for one to be picked.
 - **The app follows dvsalas.com's new look.** Near-black and warm off-white surfaces, smaller
