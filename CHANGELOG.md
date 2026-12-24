@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## 0.2.1 (unreleased)
+## 0.2.1 (2026-12-24)
 
 - **A cleaned clip can be cleaned again.** "Clean again", on the Clips and Results pages,
   unlocks a finished clip's settings and cuts and writes a new file, `AnaHD_<name> (2).mp4`.
