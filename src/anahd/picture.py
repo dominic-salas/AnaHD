@@ -20,6 +20,13 @@ BoolMask = NDArray[np.bool_]
 MIN_FRAMES = 6
 OSD_GROW = 4  # px around the OSD's strokes: their dark outline and halo
 OSD_FEATHER = 4  # px outside the OSD over which cleaning fades in
+POINT_GAP = 45  # px between a decimal point and the digits beside it
+MIN_POINT = 6  # px: a decimal point's strokes
+LONG_LINE = 61  # px: longer than any glyph's straight stroke
+EDGE = 16  # px from the border where the picture's bright edge can be
+ROWS_LIMIT = 2  # rows of readouts close together: at most this many times an element's limit
+TEXT_ROW = (10, 45)  # px: the height of a line of OSD strokes
+TEXT_SHARE = 0.7  # of a block's strokes are in such lines
 OSD_SHOWN_REACH = 24  # px: a stroke shown this close counts its whole element as shown
 
 
@@ -36,10 +43,6 @@ class PictureConfig:
     glyph_level: int = 160
     glyph_outline: int = 70
     glyph_presence: float = 0.08
-    # The same strokes in one frame, inside an element that is known to be there: washed-out
-    # ones count too, since they must also hold still (gpu.pipeline.held_strokes).
-    held_level: int = 120
-    held_outline: int = 45
     # Other burned-in overlays (logos, crosshair): unchanging and detailed.
     static_stability: float = 0.8
     static_change: int = 10
@@ -109,6 +112,91 @@ def _inset(start: int, end: int, size: int, config: PictureConfig) -> tuple[int,
     return start, max(start + 2, end)
 
 
+def _osd_elements(glyphs: BoolMask, config: PictureConfig) -> BoolMask:
+    """The areas of the OSD elements in ``glyphs`` (pixels that often are OSD strokes): each
+    element's strokes joined. Large areas are scenery, tiny ones chance."""
+    limit = config.max_overlay_box
+    found, large = _join(glyphs, (25, 15), limit, config)
+    # Text can be joined to the picture's bright edge: judge such an area without the edge.
+    rest = glyphs & large & ~_edge_lines(glyphs & large)
+    more, large = _join(rest, (25, 15), limit, config)
+    found |= more
+    # Rows of readouts close together are a little over the limit: judge those row by row, if
+    # they are rows of text. Anything larger is scenery, whatever its rows look like.
+    rows, _ = _join(rest & large, (25, 15), ROWS_LIMIT * limit, config)
+    more, _ = _join(rest & rows, (25, 3), limit, config)
+    found |= more & _text_blocks(rest & rows, rows, more)
+    return found | _points(glyphs & ~found, found, config)
+
+
+def _text_blocks(glyphs: BoolMask, blocks: BoolMask, rows: BoolMask) -> BoolMask:
+    """The ``blocks`` whose strokes are mostly in ``rows`` as tall as a line of text."""
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(rows.astype(np.uint8), connectivity=8)
+    height = stats[:, cv2.CC_STAT_HEIGHT]
+    tall = (height >= TEXT_ROW[0]) & (height <= TEXT_ROW[1])
+    tall[0] = False
+    count, block, _, _ = cv2.connectedComponentsWithStats(blocks.astype(np.uint8), connectivity=8)
+    strokes = np.bincount(block[glyphs].astype(np.intp), minlength=count)
+    text = np.bincount(block[glyphs & tall[labels]].astype(np.intp), minlength=count)
+    is_text = text >= TEXT_SHARE * np.maximum(strokes, 1)
+    is_text[0] = False
+    return np.asarray(is_text[block], dtype=bool)
+
+
+def _points(glyphs: BoolMask, found: BoolMask, config: PictureConfig) -> BoolMask:
+    """Decimal points: too small to count by themselves, but they stand between two digits."""
+    count, labels, _, _ = cv2.connectedComponentsWithStats(
+        _joined(glyphs, (5, 3)).astype(np.uint8), connectivity=8
+    )
+    row = np.ones((1, POINT_GAP + 1), np.uint8)
+    solid = found.astype(np.uint8)
+    between = (cv2.dilate(solid, row, anchor=(0, 0)) > 0) & (
+        cv2.dilate(solid, row, anchor=(POINT_GAP, 0)) > 0
+    )
+    strokes = np.bincount(labels[glyphs].astype(np.intp), minlength=count)
+    inside = np.bincount(labels[glyphs & between].astype(np.intp), minlength=count)
+    point = (strokes >= MIN_POINT) & (strokes < config.min_overlay_pixels) & (inside == strokes)
+    point[0] = False
+    return np.asarray(point[labels], dtype=bool)
+
+
+def _edge_lines(glyphs: BoolMask) -> BoolMask:
+    """The picture's bright edge: straight lines at the border, longer than a glyph's stroke."""
+    mask = glyphs.astype(np.uint8)
+    lines: Plane = np.zeros_like(mask)
+    for size, gap in (((LONG_LINE, 1), (9, 1)), ((1, LONG_LINE), (1, 9))):
+        # Closed first, for a line with gaps. Nothing outside the picture counts as line.
+        closed = _joined(glyphs, gap).astype(np.uint8)
+        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, size)
+        line = cv2.morphologyEx(
+            closed, cv2.MORPH_OPEN, kernel, borderType=cv2.BORDER_CONSTANT, borderValue=0
+        )
+        lines = np.maximum(lines, line)
+    lines[EDGE:-EDGE, EDGE:-EDGE] = 0
+    return np.asarray(lines, dtype=bool)
+
+
+def _joined(glyphs: BoolMask, gap: tuple[int, int]) -> BoolMask:
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, gap)
+    return np.asarray(cv2.morphologyEx(glyphs.astype(np.uint8), cv2.MORPH_CLOSE, kernel), bool)
+
+
+def _join(
+    glyphs: BoolMask, gap: tuple[int, int], limit: float, config: PictureConfig
+) -> tuple[BoolMask, BoolMask]:
+    """The areas strokes form when joined over ``gap``: those whose box is at most ``limit``
+    of the picture, and the larger ones."""
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(
+        _joined(glyphs, gap).astype(np.uint8), connectivity=8
+    )
+    strokes = np.bincount(labels[glyphs].astype(np.intp), minlength=count)
+    boxes = stats[:, cv2.CC_STAT_WIDTH] * stats[:, cv2.CC_STAT_HEIGHT]
+    enough = strokes >= config.min_overlay_pixels
+    fits = boxes <= limit * glyphs.size
+    enough[0] = False
+    return (enough & fits)[labels], (enough & ~fits)[labels]
+
+
 def detect_osd(frames: list[Plane], config: PictureConfig | None = None) -> BoolMask:
     """Mask of burned-in overlay pixels at the frames' size (all False if unsure)."""
     config = config or PictureConfig()
@@ -131,21 +219,8 @@ def detect_osd(frames: list[Plane], config: PictureConfig | None = None) -> Bool
     edges = np.asarray(cv2.morphologyEx(median, cv2.MORPH_GRADIENT, kernel)) > config.static_edge
 
     # An OSD element is where glyphs are: the OSD font draws every element (digits, icons,
-    # crosshair, horizon) as bright strokes with a dark outline. Join each element's strokes;
-    # large regions are scenery.
-    joined = np.asarray(
-        cv2.morphologyEx(
-            glyph_mask.astype(np.uint8),
-            cv2.MORPH_CLOSE,
-            cv2.getStructuringElement(cv2.MORPH_RECT, (25, 15)),
-        )
-    )
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(joined, connectivity=8)
-    strokes = np.bincount(labels[glyph_mask].astype(np.intp), minlength=count)
-    boxes = stats[:, cv2.CC_STAT_WIDTH] * stats[:, cv2.CC_STAT_HEIGHT]
-    ok = (boxes <= config.max_overlay_box * joined.size) & (strokes >= config.min_overlay_pixels)
-    ok[0] = False
-    element = ok[labels]
+    # crosshair, horizon) as bright strokes with a dark outline.
+    element = _osd_elements(glyph_mask, config)
     # Only the element's own pixels, never its box: a box of untouched noise in a cleaned
     # picture shows. A stroke seen in any sample counts (digits change), and so does what
     # holds still with an edge in the element (outlines, icons); grown to take in

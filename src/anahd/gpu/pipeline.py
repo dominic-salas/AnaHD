@@ -46,14 +46,7 @@ from anahd.look import LookConfig
 from anahd.media import Crop, Encoder, VideoInfo, probe, read_raw
 from anahd.model.infer import LearnedRestorer
 from anahd.origin import judge
-from anahd.picture import (
-    OSD_FEATHER,
-    OSD_GROW,
-    OSD_SHOWN_REACH,
-    PictureConfig,
-    osd_alpha,
-    osd_boxes,
-)
+from anahd.picture import OSD_FEATHER, OSD_SHOWN_REACH, PictureConfig, osd_alpha, osd_boxes
 from anahd.pipeline import Measured, Options, Result, _windows, measure
 from anahd.remaster.params import RemasterParams
 from anahd.remaster.stage import Frame as RFrame
@@ -140,7 +133,6 @@ class Prepared:
     yb: Tensor  # luma lightly blurred, 0..1, for flow refinement
     noise: Tensor | None = None  # chroma noise (breakup.chroma_noise), when repairing
     strokes: Tensor | None = None  # (H, W) 1 within reach of an OSD stroke shown in it
-    faint: Tensor | None = None  # (H, W) bool: stroke-like pixels inside the OSD elements
 
 
 def _ycc_matrix(kr: float, kb: float) -> np.ndarray:
@@ -160,28 +152,6 @@ def to_bt709(bt709_source: bool) -> np.ndarray:
     src = _ycc_matrix(0.2126, 0.0722) if bt709_source else _ycc_matrix(0.299, 0.114)
     dst = np.linalg.inv(_ycc_matrix(0.2126, 0.0722))
     return np.asarray(dst @ src, dtype=np.float64)
-
-
-HELD_FRAMES = 3  # a stroke seen at the same spot in this many frames is OSD, not snow
-
-
-def stroke_pixels(y: Tensor, level: float, outline: float) -> Tensor:
-    """(H, W) bool: bright pixels with a much darker one within 2 px, as OSD strokes are."""
-    darkest = -F.max_pool2d(-y[None, None], 5, 1, 2)[0, 0]
-    return (y >= level) & (darkest < y - outline)
-
-
-def held_strokes(centre: Tensor, others: list[Tensor]) -> Tensor:
-    """(H, W) 0..1: how much of each pixel belongs to an OSD stroke the centre frame shows,
-    from the (H, W) bool stroke maps of the centre and its unwarped neighbours. The
-    recording's OSD mask is built from sampled frames, so a digit or decimal point no sample
-    showed is not in it; the scene moves and snow flickers, but the OSD holds still, so a
-    stroke at one spot in ``HELD_FRAMES`` frames is OSD. 1 up to the stroke's outline, then
-    fading to 0."""
-    need = min(HELD_FRAMES, 1 + len(others))
-    seen = torch.stack([centre, *others]).sum(0)
-    held = (centre & (seen >= need)).float()
-    return ops.box_mean(ops.dilate(held, OSD_GROW + OSD_FEATHER), 2 * OSD_FEATHER + 1)
 
 
 def flow_is_warm(clean: CleanConfig, gcfg: GpuConfig, small: tuple[int, int]) -> bool:
@@ -232,7 +202,6 @@ class Cleaner:
         # OSD wherever any of its four luma pixels is.
         self.alpha = t(osd_alpha(osd))
         self.glyph = PictureConfig()  # what an OSD stroke looks like
-        self.elements = t(osd_boxes(osd))  # where a stroke the mask missed may be
         self.alpha_half = F.max_pool2d(self.alpha[None, None], 2)[0, 0]
         self.keep = 1.0 - self.alpha
         self.keep_half = 1.0 - self.alpha_half
@@ -358,8 +327,7 @@ class Cleaner:
         noise = None if self.detector is None else chroma_noise(u, v)  # once per frame
         yb = ops.gaussian(y, 1.0) / 255.0
         enc = _NO_MOTION if self.flow is None else self.flow.encode(small)
-        faint = stroke_pixels(y, self.glyph.held_level, self.glyph.held_outline) & self.elements
-        return Prepared(y, u, v, enc, yb, noise, self.osd_strokes(y), faint)
+        return Prepared(y, u, v, enc, yb, noise, self.osd_strokes(y))
 
     def _flow(self) -> Flow:
         if self.flow is None:
@@ -876,24 +844,12 @@ class Cleaner:
             self.last_flow = None
             return digital.restore(centre.y, centre.u, centre.v)
         a: Aligned | None = None
-        plain = (centre.y, centre.u, centre.v)  # repair replaces these, never writes to them
         if neighbours:
             a = self.align(centre, neighbours)
             if self.detector is not None:
                 a = self._repair_some(centre, a)
         self.last_flow = None if a is None else (a.flow, list(a.offsets))
         self.shown, self.shown_half = self.osd_shown([centre, *(p for _, p in neighbours)])
-        others = [p.faint for _, p in neighbours if p.faint is not None]
-        if centre.faint is not None:
-            # Strokes the mask missed: repair takes a lone decimal point for sparkle, so they
-            # come from the frame as recorded, and are then kept like the rest of the OSD.
-            held = held_strokes(centre.faint, others)
-            held_half = F.max_pool2d(held[None, None], 2)[0, 0]
-            centre.y = torch.lerp(centre.y, plain[0], held)
-            centre.u = torch.lerp(centre.u, plain[1], held_half)
-            centre.v = torch.lerp(centre.v, plain[2], held_half)
-            self.shown = torch.maximum(self.shown, held)
-            self.shown_half = torch.maximum(self.shown_half, held_half)
         if self.learned is not None:
             # The network replaces fusion, destripe and derainbow; only alignment (and repair)
             # are needed for it.
@@ -911,7 +867,8 @@ class Cleaner:
 
     def osd_strokes(self, y: Tensor) -> Tensor:
         """(H, W) 1 within reach of an OSD stroke (bright, with a dark outline) in ``y``."""
-        strokes = stroke_pixels(y, self.glyph.glyph_level, self.glyph.glyph_outline)
+        darkest = -F.max_pool2d(-y[None, None], 5, 1, 2)[0, 0]
+        strokes = (y >= self.glyph.glyph_level) & (darkest < y - self.glyph.glyph_outline)
         reach = OSD_SHOWN_REACH + OSD_FEATHER
         return ops.dilate(strokes.half(), reach)
 

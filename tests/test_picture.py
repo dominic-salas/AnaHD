@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import cv2
 import numpy as np
+import pytest
 
 from anahd.picture import OSD_FEATHER, OSD_GROW, detect_osd, osd_alpha
 
@@ -72,3 +73,93 @@ def test_alpha_is_one_on_the_mask_and_fades_out_within_the_feather() -> None:
     assert a[20, 24 + OSD_FEATHER] > 0.0
     assert (a[20, 25 + OSD_FEATHER :] == 0.0).all()
     assert not osd_alpha(np.zeros((8, 8), bool)).any()
+
+
+def _digit(frame: np.ndarray, x: int, y: int) -> None:
+    frame[y : y + 22, x : x + 18] = 10
+    frame[y + 3 : y + 19, x + 3 : x + 15] = 220
+    frame[y + 8 : y + 14, x + 7 : x + 11] = 10
+
+
+def _row(frame: np.ndarray, y: int, xs: range) -> None:
+    for x in xs:
+        _digit(frame, x, y)
+
+
+def _big_scene(n: int) -> list[np.ndarray]:
+    rng = np.random.default_rng(3)
+    return [np.full((720, 1196), 90.0) + rng.normal(0, 4, (720, 1196)) for _ in range(n)]
+
+
+def test_rows_of_readouts_close_together_are_all_kept() -> None:
+    """Joined, they are larger than one element may be (a real flight's link readouts)."""
+    frames = _big_scene(12)
+    rows = (230, 256, 282, 308)
+    for f in frames:
+        for y in rows:
+            _row(f, y, range(40, 440, 24))
+    mask = detect_osd(_u8(frames))
+    for y in rows:
+        assert mask[y + 5, 45:435:24].all(), f"the row at {y} is not in the mask"
+
+
+def test_a_bright_picture_edge_does_not_hide_the_text_beside_it() -> None:
+    """Edge and text join into one area larger than an element may be."""
+    frames = _big_scene(12)
+    for f in frames:
+        f[8:14] = 10
+        f[10:12] = 230
+        _row(f, 14, range(500, 700, 28))
+    mask = detect_osd(_u8(frames))
+    assert mask[19, 505:700:28].all()
+    assert not mask[10, :400].any(), "the picture's edge became OSD"
+
+
+def test_a_decimal_point_between_digits_is_kept_and_a_speck_elsewhere_is_not() -> None:
+    frames = _big_scene(12)
+    for f in frames:
+        _digit(f, 900, 230)
+        _digit(f, 980, 230)
+        for y, x in ((244, 944), (244, 1030), (500, 400)):
+            f[y - 3 : y + 6, x - 3 : x + 11] = 10
+            f[y : y + 3, x : x + 8] = 220
+    mask = detect_osd(_u8(frames))
+    assert mask[244:247, 944:952].all(), "the decimal point is not in the mask"
+    assert not mask[235:255, 1020:1045].any(), "a speck beside the digits became OSD"
+    assert not mask[490:512, 390:415].any(), "a lone speck became OSD"
+
+
+def test_close_set_text_and_a_horizon_bar_are_kept() -> None:
+    """Long unbroken lines of strokes are OSD too when they are no larger than an element."""
+    frames = _big_scene(12)
+    for f in frames:
+        _row(f, 230, range(40, 200, 20))
+        f[397:407, 497:627] = 10
+        f[400:404, 500:624] = 220
+    mask = detect_osd(_u8(frames))
+    assert mask[235, 45:200:20].all()
+    assert mask[401:403, 500:624].all()
+
+
+def _still_scene(n: int, height: int = 300, width: int = 600) -> list[np.ndarray]:
+    """A still, high-contrast pattern: bright patches on dark, evenly spread."""
+    still = np.full((720, 1196), 40.0)
+    for y in range(340, 340 + height, 13):
+        for x in range(300, 300 + width, 20):
+            still[y : y + 4, x : x + 10] = 220
+    rng = np.random.default_rng(5)
+    return [still + rng.normal(0, 2, still.shape) for _ in range(n)]
+
+
+@pytest.mark.parametrize(("height", "width"), [(300, 600), (180, 280)])
+def test_large_still_bright_scenery_is_not_osd(height: int, width: int) -> None:
+    assert not detect_osd(_u8(_still_scene(12, height, width))).any()
+
+
+def test_osd_over_large_still_bright_scenery_is_kept_without_the_scenery() -> None:
+    frames = _still_scene(12)
+    for f in frames:
+        _row(f, 230, range(40, 320, 28))
+    mask = detect_osd(_u8(frames))
+    assert mask[235, 45:320:28].all()
+    assert not mask[330:650, 280:920].any(), "scenery became OSD"
