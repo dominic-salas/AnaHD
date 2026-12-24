@@ -8,6 +8,7 @@ the result is encoded.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import shutil
@@ -344,7 +345,7 @@ class Encoder:
             stdin.write(frame.y.tobytes())
             stdin.write(frame.u.tobytes())
             stdin.write(frame.v.tobytes())
-        except BrokenPipeError as exc:
+        except OSError as exc:  # a closed pipe: BrokenPipeError, on Windows also EINVAL
             raise MediaError(f"ffmpeg stopped while encoding: {self._error()}") from exc
         self.frames += 1
 
@@ -352,12 +353,13 @@ class Encoder:
         """One frame as a flat Y, U, V buffer."""
         try:
             self._stdin().write(data)
-        except BrokenPipeError as exc:
+        except OSError as exc:  # a closed pipe: BrokenPipeError, on Windows also EINVAL
             raise MediaError(f"ffmpeg stopped while encoding: {self._error()}") from exc
         self.frames += 1
 
     def close(self) -> None:
-        self._stdin().close()
+        with contextlib.suppress(OSError):  # FFmpeg has gone: its own words follow
+            self._stdin().close()
         err = self._error()
         if self._proc.wait() != 0:
             raise MediaError(f"ffmpeg failed while encoding: {err}")

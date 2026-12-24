@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import gc
+import re
 import subprocess
 import sys
 import time
@@ -47,6 +48,46 @@ def is_output(path: Path) -> bool:
 
 def default_output(src: Path, out_dir: Path | None = None) -> Path:
     return (out_dir or src.parent) / f"{PREFIX}{src.stem}.mp4"
+
+
+def take_output(out: Path, take: int) -> Path:
+    """``out`` for the ``take``-th cleaning of a recording: AnaHD_x.mp4, AnaHD_x (2).mp4, ..."""
+    return out if take <= 1 else out.with_name(f"{out.stem} ({take}){out.suffix}")
+
+
+def _listed(folder: Path) -> list[Path]:
+    """What is in ``folder``; nothing when it is missing or may not be read (cleaning into it
+    then fails with the reason)."""
+    try:
+        return list(folder.iterdir())
+    except OSError:
+        return []
+
+
+def _takes(src: Path, out_dir: Path | None) -> set[int]:
+    """The takes of ``src`` that have a file, whole or in parts. A number that belongs to
+    another recording (x (2).mp4 next to x.mp4, a Windows copy) counts as none of them."""
+    out = default_output(src, out_dir)
+    name = re.compile(re.escape(out.stem) + r"(?: \((\d+)\))?(?:_part\d+)?\.mp4", re.IGNORECASE)
+    found = {int(m[1] or 1) for p in _listed(out.parent) if (m := name.fullmatch(p.name))}
+    return {n for n in found if n == 1 or not _other_recording(src, n)}
+
+
+def _other_recording(src: Path, take: int) -> bool:
+    return src.with_name(f"{src.stem} ({take}){src.suffix}").exists()
+
+
+def latest_take(src: Path, out_dir: Path | None = None) -> int:
+    """The newest take of ``src`` there is a file for; 1 when it was never cleaned."""
+    return max(_takes(src, out_dir), default=1)
+
+
+def next_take(src: Path, out_dir: Path | None = None) -> int:
+    """The number for cleaning ``src`` once more: no file has it, whole or in parts."""
+    take = latest_take(src, out_dir) + 1
+    while _other_recording(src, take):
+        take += 1
+    return take
 
 
 def partial_output(out: Path) -> Path:
@@ -223,6 +264,16 @@ LivePicture = Callable[[bytes, bytes, int, int], None]
 REPORT_EVERY = 30  # frames
 
 
+def leftovers(out: Path) -> list[Path]:
+    """The unfinished files a stopped :func:`render` of ``out`` can leave behind: the render,
+    its parts (joined later, or each its own output), their sound and the join list."""
+    stem, ext = re.escape(out.stem), re.escape(out.suffix)
+    name = re.compile(
+        rf"{stem}(?:(?:_part\d+)?\.partial|\.part\d+)(?:\.sound)?{ext}|{stem}\.parts\.txt"
+    )
+    return [p for p in _listed(out.parent) if name.fullmatch(p.name)]
+
+
 def print_progress(done: int, total: int | None, rate: float) -> None:
     line = f"{done} frames, {rate:.1f} fps"
     if total:
@@ -271,6 +322,8 @@ def render(
         raise AnaHDError(f"{src} not found")
     if out.resolve() == src.resolve():
         raise AnaHDError("the output must not replace the recording")
+    if not out.parent.is_dir():
+        raise AnaHDError(f"the output folder {out.parent} is missing or cannot be opened")
     cuts = list(getattr(args, "cut", None) or [])
     if cuts and (args.start or args.duration):
         raise AnaHDError("--cut does not mix with --start/--duration (cut the start instead)")

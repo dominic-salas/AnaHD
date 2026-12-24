@@ -15,6 +15,7 @@ one second around the frame.
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -62,6 +63,7 @@ class PreviewCache:
     clips: dict[tuple[Path, bool], _Clip] = field(default_factory=dict)
     moments: dict[tuple[object, ...], _Moment] = field(default_factory=dict)
     keep: int = 4  # moments kept (the latest ones)
+    stop: Callable[[], bool] | None = None  # ends a measurement (pipeline.MeasureStopped)
     redraws: dict[tuple[int, str, str, bool], Redraw | None] = field(
         default_factory=dict
     )  # per font
@@ -87,7 +89,7 @@ def _clip(cache: PreviewCache, path: Path, learned: bool) -> _Clip:
         from anahd.model import weights
 
         info = probe(path)
-        meas = measure(path, info, Options())
+        meas = measure(path, info, Options(), cache.stop)
         num, _, den = info.fps.partition("/")
         fps = int(num) / int(den or 1)
         gcfg = GpuConfig(repair=True, learned=weights.resolve(None) if learned else None)

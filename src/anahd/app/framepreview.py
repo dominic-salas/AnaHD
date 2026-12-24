@@ -96,7 +96,7 @@ class FramePreviewer(QThread):
                 from anahd.remaster.preview import PreviewCache, preview_frame  # torch: lazily
 
                 if cache is None:
-                    cache = PreviewCache()
+                    cache = PreviewCache(stop=lambda: self._stop)
                 pv = preview_frame(req.path, req.seconds, req.params, cache, learned=req.learned)
                 shown = Shown(req, to_qimage(pv.source), to_qimage(pv.result), pv.seconds)
                 self._done[req.key] = shown
@@ -104,6 +104,8 @@ class FramePreviewer(QThread):
                     self._done.popitem(last=False)
                 self.ready.emit(shown)
             except Exception as exc:
+                if self._stop:
+                    return  # the app is closing: nobody is waiting for this one
                 self.failed.emit(req, f"{type(exc).__name__}: {exc}")
             finally:
                 with self._lock:

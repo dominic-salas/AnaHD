@@ -13,6 +13,7 @@ Closing it with nothing being cleaned quits completely. AnaHD never quits by its
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -79,7 +80,7 @@ from anahd.app.theme import restyle
 from anahd.app.timeline import Timeline, kept_seconds
 from anahd.app.trtnotice import TensorRTNotice
 from anahd.app.worker import Runner
-from anahd.cli import default_output, is_output, part_outputs
+from anahd.cli import default_output, is_output, latest_take, next_take, part_outputs, take_output
 from anahd.cuts import Cut, Span, keep_spans, output_to_source
 from anahd.media import Crop
 from anahd.origin import HDZERO_NOTE, Origin
@@ -95,6 +96,7 @@ BUSY_HEADING = "Preview · before / after paused while cleaning"
 START_S = 9.0  # a queued clip's start-up (measuring, loading the models)
 
 
+CLEANED = "cleaned"  # settings group: how each output was made (cuts, picture area)
 SPEED_RATIOS = "speed_ratio"  # settings group: this machine's measured speed ratios
 
 
@@ -116,6 +118,7 @@ class Clip:
     as_analog: bool = False  # an HDZero-looking clip the user chose to clean as analog
     params: RemasterParams | None = None  # the settings it was cleaned with
     learned: bool = True  # cleaned with the learned engine (else the classic one)
+    take: int = 1  # which cleaning of the recording: 2 writes "AnaHD_<name> (2).mp4", ...
 
     @property
     def editable(self) -> bool:
@@ -200,6 +203,17 @@ def clock(seconds: float) -> str:
     return f"{int(seconds // 60)}:{int(seconds % 60):02d}"
 
 
+def output_details(clip: Clip, out: Path, part: int | None) -> str:
+    """A cleaned file's own length and size on disk (not its recording's)."""
+    try:
+        size = QLocale().formattedDataSize(
+            out.stat().st_size, 1, QLocale.DataSizeFormat.DataSizeTraditionalFormat
+        )
+    except OSError:
+        return "File moved or deleted"
+    return f"{clock(clip.output_length(part))}   {size}" if clip.duration > 0 else size
+
+
 def split_page(left: QWidget, right: QWidget, stretch: tuple[int, int]) -> Page:
     split = QSplitter(Qt.Orientation.Horizontal)
     split.addWidget(left)
@@ -249,7 +263,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle(f"AnaHD {__version__}")
         self.setWindowIcon(app_icon())
-        self.resize(1320, 820)
+        self.resize(1500, 820)  # room for the cut editor's row, so the window never widens itself
         self.setAcceptDrops(True)
         self._settings = settings
         self._fonts = theme.load_fonts()
@@ -396,6 +410,7 @@ class MainWindow(QMainWindow):
         self._keeps = note()
         self._include = button("Include anyway", self._include_clip)
         self._include.setToolTip("Clean this clip although it looks digital")
+        self._again = button("Clean again", self._clean_again)
         self._as_analog = button("Clean as analog", self._clean_as_analog)
         self._as_analog.setToolTip(
             "Clean this HDZero recording with the analog repair and cleaning instead"
@@ -440,7 +455,16 @@ class MainWindow(QMainWindow):
         rcol.addWidget(self._timeline)
         rcol.addWidget(self._editor)
         rcol.addLayout(
-            row(self._play, self._time, 1, self._keeps, self._include, self._as_analog, self._cut)
+            row(
+                self._play,
+                self._time,
+                1,
+                self._keeps,
+                self._include,
+                self._as_analog,
+                self._again,
+                self._cut,
+            )
         )
         self._panel = RemasterPanel()
         self._panel.set_params(self._saved_params())
@@ -463,6 +487,12 @@ class MainWindow(QMainWindow):
         self._preview.moment.connect(lambda _share: self._request_preview())
         self._open = button("Open output", self._open_output)
         self._show = button("Show in folder", self._show_output)
+        self._result_again = button("Clean again", self._clean_result_again)
+        for again in (self._again, self._result_again):
+            again.setToolTip(
+                "Clean this recording once more with other settings or cuts. "
+                "It gets a new file; the one you have is kept."
+            )
         self._preview_caption = data()
         rleft = column(
             eyebrow("Step 2 · Results"),
@@ -473,7 +503,7 @@ class MainWindow(QMainWindow):
         rright = column(
             eyebrow("Before / after · Drag the line to compare"),
             self._preview,
-            row(self._preview_caption, 1, self._show, self._open),
+            row(self._preview_caption, 1, self._result_again, self._show, self._open),
             stretch=self._preview,
         )
         self._results_page = split_page(rleft, rright, (5, 7))
@@ -579,7 +609,11 @@ class MainWindow(QMainWindow):
             item.setData(PATH, str(key))
             self._list.addItem(item)
             clip = Clip(key, item)
+            clip.take = latest_take(key, self._out_dir())
             self._clips[key] = clip
+            clip.cuts, crop = self._recall(clip)
+            if crop is not None:
+                self._reader.set_crop(key, crop)
             self._mark_existing(clip)
             self._reader.probe(key)
         if self._list.count() and not self._list.selectedItems():
@@ -591,7 +625,7 @@ class MainWindow(QMainWindow):
         return Path(str(value)) if value else None
 
     def _target(self, clip: Clip) -> Path:
-        return default_output(clip.path, self._out_dir())
+        return take_output(default_output(clip.path, self._out_dir()), clip.take)
 
     def _learned(self) -> bool:
         return self._settings.value("engine", "learned") != "classic"
@@ -636,11 +670,37 @@ class MainWindow(QMainWindow):
         targets = self._targets(clip)
         if all(t.is_file() for t in targets):
             clip.state, clip.output, clip.outputs = DONE, targets[0], targets
-            clip.cleaned_cuts = list(clip.cuts) if len(targets) > 1 else []
+            clip.cleaned_cuts = list(clip.cuts) if len(targets) > 1 else self._recall(clip)[0]
             self._set_status(clip, "Done  (output exists)")
         elif clip.state == DONE:
             clip.state, clip.output, clip.outputs = WAITING, None, []
             self._set_status(clip, "")
+
+    def _remember(self, clip: Clip, crop: Crop) -> None:
+        """Keep how ``clip`` was cleaned, so its comparison lines up after a restart too."""
+        record = {
+            "files": [str(p) for p in clip.outputs],
+            "cuts": clip.cleaned_cuts,
+            "crop": [crop.x, crop.y, crop.width, crop.height],
+        }
+        self._settings.setValue(self._record_key(clip), json.dumps(record))
+
+    def _record_key(self, clip: Clip) -> str:
+        name = str(self._target(clip)).replace("/", "|").replace("\\", "|")
+        return f"{CLEANED}/{name}"
+
+    def _recall(self, clip: Clip) -> tuple[list[Cut], Crop | None]:
+        """The cuts and picture area ``clip``'s present output was made with ([] and None
+        when unknown, or when its files are gone)."""
+        try:
+            record = json.loads(str(self._settings.value(self._record_key(clip), "")))
+            if not all(Path(f).is_file() for f in record["files"]):
+                return [], None
+            cuts = [(float(a), float(b)) for a, b in record["cuts"]]
+            x, y, w, h = (int(v) for v in record["crop"])
+        except (ValueError, TypeError, KeyError):
+            return [], None  # nothing kept, or a broken value
+        return cuts, Crop(x, y, w, h)
 
     def _set_status(
         self, clip: Clip, text: str, share: float | None = None, problem: str = ""
@@ -658,6 +718,8 @@ class MainWindow(QMainWindow):
         pixmap = pixmap_from_png(thumb)
         if pixmap is not None:
             clip.item.setData(THUMB, pixmap)
+        if clip.state == WAITING and clip.cuts:
+            self._mark_existing(clip)  # the parts it has files for need its length
         if self._selected() is clip:
             self._load_clip(clip)
         picked = self._result()
@@ -730,6 +792,8 @@ class MainWindow(QMainWindow):
     def _set_out_dir(self, folder: Path | None) -> None:
         self._settings.setValue("out_dir", str(folder) if folder else "")
         for clip in self._clips.values():
+            if clip.state == DONE:  # one waiting to be cleaned again keeps its number
+                clip.take = latest_take(clip.path, folder)
             self._mark_existing(clip)
         self._refresh()
 
@@ -977,6 +1041,26 @@ class MainWindow(QMainWindow):
             clip.item.setToolTip("")
             self._refresh()
 
+    def _clean_again(self) -> None:
+        """Put the selected cleaned clip back in line, to be written to a new file."""
+        clip = self._selected()
+        if clip is None or clip.state != DONE or self._runner.busy:
+            return
+        clip.take = next_take(clip.path, self._out_dir())
+        clip.state, clip.output, clip.outputs = WAITING, None, []
+        clip.item.setToolTip("")
+        self._set_status(clip, "To be cleaned again")
+        self._load_clip(clip)
+        self._refresh()
+
+    def _clean_result_again(self) -> None:
+        picked = self._result()
+        if picked is None or self._runner.busy:
+            return
+        self._go(CLIPS_PAGE)
+        self._select(picked[0])
+        self._clean_again()
+
     @staticmethod
     def _hdzero(clip: Clip) -> bool:
         """Looks like HDZero and is not (yet) set to be cleaned as analog."""
@@ -1013,9 +1097,12 @@ class MainWindow(QMainWindow):
             self._show_hint()
 
     def _show_hint(self) -> None:
-        """The suggestion for the selected clip, only while the Learned cleaning is chosen."""
+        """Why the selected clip failed; else its suggestion, only while the Learned
+        cleaning is chosen."""
         clip = self._selected()
         text = clip.hint if clip is not None and self._learned() else ""
+        if clip is not None and clip.state == FAILED:
+            text = clip.item.toolTip()
         self._hint.setText(text)
         self._hint.setVisible(bool(text))
 
@@ -1035,12 +1122,16 @@ class MainWindow(QMainWindow):
         editable = ready and clip is not None and clip.editable
         self._cut.setEnabled(editable)
         self._include.setVisible(clip is not None and clip.skip)
+        self._again.setVisible(clip is not None and clip.state == DONE)
+        self._again.setEnabled(not self._runner.busy)
         self._as_analog.setVisible(clip is not None and clip.editable and self._hdzero(clip))
         self._play.setEnabled(ready)
         if clip is None or not ready:
             self._keeps.setText("")
         elif not clip.editable:
-            self._keeps.setText("Cuts locked: cleaning or cleaned")
+            self._keeps.setText(
+                "Already cleaned" if clip.state == DONE else "Cuts locked while cleaning"
+            )
         elif clip.cuts:
             keeps = kept_seconds(clip.cuts, clip.duration)
             self._keeps.setText(f"Keeps {clock(keeps)} of {clock(clip.duration)}")
@@ -1138,6 +1229,7 @@ class MainWindow(QMainWindow):
             self._set_status(clip, f"Done   {clock(took)}   {frames / max(took, 1e-6):.1f} fps")
             clip.item.setToolTip(notes)
             self._reader.set_crop(path, Crop(*crop))
+            self._remember(clip, Crop(*crop))
         self._live.pop(path, None)
         self._next()
         if clip is not None and self._selected() is clip:
@@ -1163,7 +1255,7 @@ class MainWindow(QMainWindow):
         clip = self._clips.get(path)
         if clip is not None:
             clip.state = FAILED
-            self._set_status(clip, "Failed  (hover for why)", problem="error")
+            self._set_status(clip, "Failed", problem="error")
             clip.item.setToolTip(message)
         self._live.pop(path, None)
         self._next()
@@ -1240,9 +1332,9 @@ class MainWindow(QMainWindow):
         files = self._result_files()
         shown = [str(self._results.item(i).data(PATH)) for i in range(self._results.count())]
         if shown == [str(out) for _, out, _ in files]:
-            for i, (c, _, _) in enumerate(files):
-                for role in (DETAILS, THUMB):
-                    self._results.item(i).setData(role, c.item.data(role))
+            for i, (c, out, part) in enumerate(files):
+                self._results.item(i).setData(DETAILS, output_details(c, out, part))
+                self._results.item(i).setData(THUMB, c.item.data(THUMB))
             return
         selected = self._result()
         self._results.blockSignals(True)
@@ -1250,7 +1342,7 @@ class MainWindow(QMainWindow):
         for c, out, part in files:
             item = QListWidgetItem()
             item.setData(PATH, str(out))
-            item.setData(DETAILS, c.item.data(DETAILS))
+            item.setData(DETAILS, output_details(c, out, part))
             item.setData(THUMB, c.item.data(THUMB))
             item.setData(STATUS, f"Part {part + 1}" if part is not None else "")
             self._results.addItem(item)
@@ -1272,6 +1364,7 @@ class MainWindow(QMainWindow):
         if picked is not None:
             clip, _, part = picked
             self._preview.set_duration(clip.output_length(part))
+            self._preview.wipe.show_pair(None, None, "Reading the clip...")
         self._request_preview()
         self._refresh_result_buttons()
 
@@ -1298,6 +1391,7 @@ class MainWindow(QMainWindow):
         ready = picked is not None and picked[1].is_file()
         self._open.setEnabled(ready)
         self._show.setEnabled(ready)
+        self._result_again.setEnabled(picked is not None and not self._runner.busy)
         self._preview_caption.setText(str(picked[1]) if picked is not None and ready else "")
         self._preview_caption.setToolTip(str(picked[1]) if picked is not None else "")
 
@@ -1330,7 +1424,9 @@ class MainWindow(QMainWindow):
         self._step_results.setEnabled(bool(self._done_clips()))
         todo = [c for c in self._clips.values() if c.state in (WAITING, FAILED) and not c.skip]
         self._start.setEnabled(bool(todo) and not busy)
-        self._start.setText(f"Clean {len(todo)} clip{'s' if len(todo) != 1 else ''}  →")
+        self._start.setText(
+            f"Clean {len(todo)} clip{'s' if len(todo) != 1 else ''}  →" if todo else "Clean  →"
+        )
         self._stop.setVisible(busy)
         self._out_button.setEnabled(not busy)
         self._export_button.setEnabled(not busy)
@@ -1474,8 +1570,8 @@ class MainWindow(QMainWindow):
         tests/test_app.py fails if any other code path calls this or quits the app."""
         self._quitting = True
         self._settings.setValue("geometry", self.saveGeometry())
+        self.hide()  # at once: the threads may need a moment to stop
         self._shutdown()
-        self.hide()
         QApplication.quit()
 
     def _shutdown(self) -> None:

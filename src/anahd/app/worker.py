@@ -167,12 +167,12 @@ class Runner(QObject):
         proc.kill()
         proc.join(5)
         if out is not None:
-            from anahd.cli import partial_output
+            from anahd.cli import leftovers
 
-            partial = partial_output(out)
-            for _ in range(20):  # FFmpeg may hold the file for a moment after the kill
+            for _ in range(20):  # FFmpeg may hold a file for a moment after the kill
                 try:
-                    partial.unlink(missing_ok=True)
+                    for left in leftovers(out):
+                        left.unlink(missing_ok=True)
                     break
                 except PermissionError:
                     time.sleep(0.25)

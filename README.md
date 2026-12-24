@@ -16,6 +16,10 @@ runs on your PC.
 Left: the recording's picture area upscaled with plain Lanczos. Right: AnaHD. Same frame of a
 daytime flight at 1920x1440 (4:3). Lower: a 1:1 crop of that frame, bare branches included.
 
+**Who it is for.** Pilots who fly analog without an action camera and want the recording
+they already have to look as good as it can. It does not turn analog into GoPro footage: if
+you need clean video from every flight, carry an action camera.
+
 > **Built for one pilot's gear.** AnaHD is a personal tool, shared as is. Its learned
 > model was trained on one camera, one video link and one DVR, so on your footage it may
 > look different, for better or worse. Read [what that means for you](#made-for-one-setup-what-that-means-for-yours)
@@ -49,7 +53,7 @@ TensorRT (below) is the one optional extra and is not part of the installer.
   virtual machines running at the same time can use that up; AnaHD then retries the clip
   once and tells you if it still could not finish.
 - About 5 GB of disk for the app, and room for the outputs (H.264 at high quality: a
-  3-minute flight comes out at about 0.8 GB).
+  3-minute flight comes out at about 0.8 GB in 4:3, 2 GB in 16:9).
 
 ## Use
 
@@ -97,7 +101,8 @@ another clip to look at.
 
 **2 Results.** Each output against its recording at the same moment: drag the line across
 the picture, slide through the clip. **Open output** and **Show in folder** are there too,
-with the output's full path.
+with the output's full path. **Clean again** (here or on the Clips page) unlocks a finished
+clip, so you can change the settings or cuts and clean it once more.
 
 Closing the window while it works hides it to the notification area: the work goes on,
 the PC stays awake, a Windows notification says when it is done, and the AnaHD icon brings
@@ -105,7 +110,7 @@ the window back. AnaHD never quits by itself; it quits on **Quit** (window or tr
 when you close the window while nothing is being cleaned.
 
 **Outputs** are named `AnaHD_<recording>.mp4` (with separate parts: `AnaHD_<recording>_part1.mp4`,
-...). They are never overwritten, and your recordings are never changed: renders go to a
+...; cleaned again: `AnaHD_<recording> (2).mp4`). They are never overwritten, and your recordings are never changed: renders go to a
 `.partial.mp4` that is renamed only once its frame count checks out, so a failed or stopped
 run leaves nothing behind. 1440 lines at the picture's own shape: 1920x1440 for 4:3 pictures (2560x1440 for 16:9), the recording's
 frame rate, H.264, with the recording's sound (AAC, kept in sync through cuts and parts).
@@ -165,8 +170,8 @@ OSD into the recording, those clips will not be flagged and will be cleaned like
 
 Measured on synthetic recordings with a known clean picture (see `tests/`):
 - **Very fast rolls** (a 720°/s flip): the motion is kept exactly (no smoothing or lag),
-  but hard edges smear and fine texture flattens, a little worse than a plain upscale. At
-  180°/s AnaHD is clearly better than plain.
+  but hard edges smear and fine texture flattens. It still measures closer to the true
+  picture than a plain upscale (31.8 against 29.8 dB); at 180°/s it is clearly better.
 - **Faint dark halos** along hard edges with the Learned cleaning.
 - Breakup lasting more than 3 frames is not rebuilt; whole frames rebuilt during fast moves
   can look painted.
