@@ -39,7 +39,8 @@ TensorRT (below) is the one optional extra and is not part of the installer.
 - An NVIDIA GeForce GTX 16 or RTX 20 series card or newer (RTX 30, 40 and 50 included)
   and a current driver (one that supports CUDA 12.8). Older cards such as the GTX 10
   series are not supported; AnaHD says so instead of starting. Only an RTX 4070 Ti has
-  been tested; PyTorch used at most 1.2 GB of graphics memory there.
+  been tested; PyTorch used at most 1.2 GB of graphics memory there. On GTX 16 cards the
+  learned model runs in full precision (half precision can fail on them), which is slower.
 - Recommended, free: **NVIDIA TensorRT 10.15** for CUDA 12 (the build that goes with the
   app's CUDA 12.8 PyTorch). It makes the GPU steps that support it faster. Without it
   AnaHD runs the same steps in plain PyTorch, with the same picture, just slower; nothing

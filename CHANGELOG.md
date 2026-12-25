@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## 0.2.2 (2026-12-25)
+
+- **Learned cleaning on GTX 16 cards.** On a GTX 1660 it stopped right after "Cleaning..."
+  with a CUDA "index out of bounds" error. The likely cause: half-precision convolutions can
+  return NaN on these cards, and NaN gives exactly that error. The learned restorer now runs in
+  full precision on GTX 16 cards and their laptop and workstation relatives (MX450, T600...).
+  Classic cleaning and other cards are unchanged. Not yet confirmed on a real GTX 16 card.
+
 ## 0.2.1 (2026-12-24)
 
 - **A cleaned clip can be cleaned again.** "Clean again", on the Clips and Results pages,

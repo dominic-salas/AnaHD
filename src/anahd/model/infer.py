@@ -9,6 +9,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor
 
+from anahd.gpu.device import engine_tag, net_dtype
 from anahd.gpu.engine import build_engine, compile_available, maybe_compile
 
 from .net import build
@@ -26,7 +27,8 @@ class LearnedRestorer:
         st = torch.load(ckpt, map_location=device, weights_only=True)
         net = build(str(st["size"])).to(device)
         net.load_state_dict(st["net"])
-        net = net.half().eval()
+        self.dtype = net_dtype(device)
+        net = net.to(self.dtype).eval()
         self.net = net.to(memory_format=torch.channels_last)  # type: ignore[call-overload, unused-ignore]
         self.strength = strength
         self.scale = int(net.cfg.scale)  # output size over input size
@@ -50,6 +52,7 @@ class LearnedRestorer:
         if key not in self._fast:
             stat = self._ckpt.stat()
             name = f"unet_{self._ckpt.stem}_{stat.st_size}_{'x'.join(map(str, key))}"
+            name += engine_tag(self.dtype)
             with torch.inference_mode():
                 engine = build_engine(self.net, x, name)
             if engine is not None:
@@ -92,7 +95,7 @@ class LearnedRestorer:
         """
         h, w = stack.shape[-2:]
         ph, pw = (-h) % 8, (-w) % 8
-        x = stack.half()
+        x = stack.to(self.dtype)
         if ph or pw:
             x = F.pad(x, (0, pw, 0, ph), mode="replicate")
         s = self.scale
