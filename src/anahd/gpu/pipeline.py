@@ -38,7 +38,7 @@ from anahd.gpu.breakup import (
     slots,
     trimmed_mean,
 )
-from anahd.gpu.device import cuda_device, net_dtype
+from anahd.gpu.device import cuda_device
 from anahd.gpu.engine import compile_available, compile_is_warm, set_build_notice
 from anahd.gpu.flow import Encoded, Flow
 from anahd.gpu.upscale import Upscaler, make_upscaler, reduce
@@ -187,7 +187,7 @@ class Cleaner:
         learned_k = gcfg.learned_strength if gcfg.learned is not None else 1.0
         self.cleanup = learned_k * self.params.cleanup_strength / 100
         self.last_flow: tuple[Tensor, list[int]] | None = None  # for the remaster stage
-        self.kx = torch.tensor([[[[-0.5, 0.0, 0.5]]]], device=device, dtype=net_dtype(device))
+        self.kx = torch.tensor([[[[-0.5, 0.0, 0.5]]]], device=device, dtype=torch.float16)
         self.cfg, self.look, self.info = clean, lk, info
         w, h = crop.width, crop.height
         self.w, self.h = w, h
@@ -728,12 +728,12 @@ class Cleaner:
         h, w = a.shape
         win, damp = g.refine_window, g.refine_damping / 255.0**2
         kx = self.kx
-        ref = a[None, None].to(kx.dtype)
+        ref = a[None, None].half()
         for _ in range(g.refine_iters):
             grid = _norm_grid(self.grid[None] + flow, w, h)
             wb = F.grid_sample(
                 b[:, None], grid, mode="bilinear", padding_mode="border", align_corners=True
-            ).to(kx.dtype)
+            ).half()
             gx = F.conv2d(F.pad(wb, (1, 1, 0, 0), mode="replicate"), kx)
             gy = F.conv2d(F.pad(wb, (0, 0, 1, 1), mode="replicate"), kx.transpose(2, 3))
             dt = wb - ref

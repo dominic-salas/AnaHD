@@ -5,8 +5,7 @@ a fast general-purpose 2x upscaler trained on photos with compression and resamp
 damage. It upscales the cleaned 960x720 picture to 1920x1440 (1280x720 to 2560x1440), the
 output size, so nothing is shrunk afterwards. Weights are downloaded once and cached; the
 TensorRT engine is built once per picture size and cached too (building takes about a
-minute). Without TensorRT the model runs in PyTorch (FP16, or full precision on cards where
-FP16 gives NaN); if that cannot run either,
+minute). Without TensorRT the model runs in PyTorch FP16; if that cannot run either,
 :func:`make_upscaler` returns None and the caller uses Lanczos.
 """
 
@@ -23,7 +22,6 @@ import torch.nn.functional as F
 from torch import Tensor
 
 from anahd.errors import AnaHDError
-from anahd.gpu.device import engine_tag, net_dtype
 from anahd.gpu.engine import build_engine
 
 log = logging.getLogger(__name__)
@@ -70,13 +68,12 @@ class Upscaler:
         weights = _fetch(cache_dir() / "models" / f"{MODEL_NAME}.safetensors")
         from spandrel import ModelLoader  # optional dependency, gpu extra
 
-        dtype = net_dtype(device)
         model = ModelLoader().load_from_file(str(weights)).model
-        self.model = model.to(device).eval().to(dtype)
+        self.model = model.to(device).eval().half()
         self.stream = torch.cuda.Stream(device)  # type: ignore[no-untyped-call, unused-ignore]
-        self._in = torch.zeros(1, 3, h, w, device=device, dtype=dtype)
-        self._out = torch.zeros(1, 3, h * SCALE, w * SCALE, device=device, dtype=dtype)
-        key = f"{MODEL_NAME}_{MODEL_SHA256[:12]}_{w}x{h}{engine_tag(dtype)}"
+        self._in = torch.zeros(1, 3, h, w, device=device, dtype=torch.float16)
+        self._out = torch.zeros(1, 3, h * SCALE, w * SCALE, device=device, dtype=torch.float16)
+        key = f"{MODEL_NAME}_{MODEL_SHA256[:12]}_{w}x{h}"
         self._trt = build_engine(self.model, self._in, key)
 
     def __call__(self, rgb: Tensor) -> Tensor:

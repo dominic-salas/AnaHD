@@ -1,5 +1,5 @@
 """The CUDA device, checked against the GPU generations this PyTorch build has code for, and
-the precision its networks run in."""
+the precision the learned restorer runs in."""
 
 from __future__ import annotations
 
@@ -12,8 +12,8 @@ from anahd.errors import AnaHDError
 OLDEST = "a GeForce GTX 16 or RTX 20 series card or newer"
 
 
-# The small Turing chips (TU116, TU117): half-precision convolutions return NaN on them, which
-# newer cuDNN versions did not settle (pytorch/pytorch#58123). They report the same compute
+# The small Turing chips (TU116, TU117): half-precision convolutions can return NaN on them,
+# with newer cuDNN versions too (pytorch/pytorch#58123). They report the same compute
 # capability (7.5) as the RTX 20 series, which is fine, so only the name tells them apart.
 HALF_BROKEN = re.compile(
     r"GTX 16\d\d|\bMX(450|550)\b|\bT(400|500|550|600|1000|1200|2000)\b|\bCMP 30HX\b"
@@ -35,8 +35,10 @@ def runs_on(capability: tuple[int, int], arch_list: list[str]) -> bool:
 
 
 def net_dtype(device: torch.device) -> torch.dtype:
-    """What the networks (and every other convolution on the GPU's fast path) run in: half
-    precision, or full precision on the CPU and on cards where half gives NaN."""
+    """What the learned restorer runs in: half precision, or full precision on the CPU and on
+    cards where half can give NaN. The optical flow and the SPAN upscaler stay in half: on a
+    GTX 1660 the classic path, which runs both, was reported to work, and full precision
+    makes it half as slow again and takes 3.4 GB of graphics memory instead of 2.0."""
     if device.type != "cuda" or HALF_BROKEN.search(torch.cuda.get_device_name(device)):
         return torch.float32
     return torch.float16

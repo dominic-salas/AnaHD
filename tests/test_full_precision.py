@@ -1,6 +1,7 @@
-"""Cards whose half-precision convolutions return NaN (GeForce GTX 16 and its siblings) run in
-full precision. The GPU tests stand in for such a card: its name, and convolutions that turn
-every half-precision result into NaN. A real GTX 16 has not run them."""
+"""The learned restorer runs in full precision on cards whose half-precision convolutions can
+return NaN (GeForce GTX 16 and its siblings). The GPU tests stand in for such a card: its
+name, and a restorer whose half-precision convolutions all give NaN. A real GTX 16 has not
+run them."""
 
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ import torch.nn.functional as F  # noqa: E402
 from anahd.gpu import device, ops  # noqa: E402
 from anahd.gpu.pipeline import GpuConfig, enhance  # noqa: E402
 from anahd.model.infer import LearnedRestorer  # noqa: E402
-from anahd.model.net import build  # noqa: E402
+from anahd.model.net import Restorer, build  # noqa: E402
 from anahd.pipeline import Options  # noqa: E402
 
 GTX, RTX = "NVIDIA GeForce GTX 1660", "NVIDIA GeForce RTX 4070 Ti"
@@ -30,13 +31,22 @@ def _name(mp: pytest.MonkeyPatch, name: str) -> None:
 
 @pytest.fixture
 def nan_convs(monkeypatch: pytest.MonkeyPatch) -> None:
-    real = F.conv2d
+    """Only inside the restorer: the flow and the upscaler are reported to work."""
+    real, forward, inside = F.conv2d, Restorer.forward, [False]
 
     def conv2d(*args: Any, **kw: Any) -> Any:
         out = real(*args, **kw)
-        return out * float("nan") if out.dtype == torch.float16 else out
+        return out * float("nan") if inside[0] and out.dtype == torch.float16 else out
+
+    def broken(self: Restorer, x: Any) -> Any:
+        inside[0] = True
+        try:
+            return forward(self, x)
+        finally:
+            inside[0] = False
 
     monkeypatch.setattr(F, "conv2d", conv2d)
+    monkeypatch.setattr(Restorer, "forward", broken)
 
 
 @pytest.fixture
@@ -100,36 +110,18 @@ def test_the_restorer_survives_nan_convolutions(
 
 
 @pytest.mark.gpu
-@needs_gpu
-def test_the_flow_survives_nan_convolutions(
-    monkeypatch: pytest.MonkeyPatch, nan_convs: None
-) -> None:
-    """The learned path feeds on the flow, so its network must not give NaN either."""
-    from anahd.gpu.flow import Flow
-
-    _name(monkeypatch, GTX)
-    w, h = 480, 360  # half of a 4:3 DVR picture; RAFT itself gives NaN on much smaller ones
-    flow = Flow((w, h), 2, 6, torch.device("cuda"))
-    a, b = (flow.encode(torch.rand(h, w, device="cuda") * 255) for _ in range(2))
-    assert flow.flows(a, [b, b]).isfinite().all()
-
-
-@pytest.mark.gpu
 @pytest.mark.slow
 @needs_gpu
-@pytest.mark.parametrize("learned", [True, False], ids=["learned", "classic"])
 def test_a_clip_cleans_the_same_on_such_a_card(
-    tmp_path: Path, ckpt: Path, request: pytest.FixtureRequest, learned: bool
+    tmp_path: Path, ckpt: Path, request: pytest.FixtureRequest
 ) -> None:
     """The whole clean finishes, no half-precision convolution has a say in the picture (it
     is the same with and without the NaN), and it is close to a half-precision card's."""
     import synthetic as syn
-    from anahd.gpu import upscale
 
     clip = syn.write(tmp_path / "dvr.mp4", 30)
-    gcfg = GpuConfig(repair=True, learned=ckpt if learned else None)
+    gcfg = GpuConfig(repair=True, learned=ckpt)
     mp: pytest.MonkeyPatch = request.getfixturevalue("monkeypatch")
-    mp.setattr(upscale, "build_engine", lambda *_a: None)  # no TensorRT, as in the report
 
     def run(name: str) -> np.ndarray:
         out = tmp_path / f"{name}.mp4"
@@ -143,5 +135,6 @@ def test_a_clip_cleans_the_same_on_such_a_card(
     broken = run("broken")
     assert len(half) == len(full) == len(broken) == 30
     assert np.array_equal(broken, full)
-    # Rounding differs through the whole chain: 0.9 levels of 255 measured (RTX 4070 Ti).
+    # Rounding differs through the whole chain: 0.9 levels of 255 measured with the flow in full
+    # precision too (RTX 4070 Ti).
     assert np.abs(half - full).mean() < 2.0

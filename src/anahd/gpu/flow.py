@@ -17,7 +17,6 @@ import torch.nn.functional as F
 from torch import Tensor
 from torchvision.models.optical_flow import Raft_Small_Weights, raft_small
 
-from anahd.gpu.device import net_dtype
 from anahd.gpu.engine import mark_compiled, maybe_compile
 
 T = TypeVar("T")
@@ -25,7 +24,7 @@ T = TypeVar("T")
 
 @dataclass(frozen=True)
 class Encoded:
-    features: Tensor  # (1, C, h/8, w/8), half precision where the card can
+    features: Tensor  # (1, C, h/8, w/8), half precision
     context: Tensor
 
 
@@ -77,7 +76,6 @@ class Flow:
         self.size = size
         self.pad_w, self.pad_h = (-w) % 8, (-h) % 8
         self.slots, self.iters, self.device = slots, iters, device
-        self.half = net_dtype(device) == torch.float16
         model = raft_small(weights=Raft_Small_Weights.DEFAULT).to(device).eval()
         self.model = model
         self.corr = _Corr(model.corr_block.num_levels, model.corr_block.radius, device)
@@ -114,19 +112,15 @@ class Flow:
                 out = fn()
         return graph, out
 
-    def _precision(self) -> torch.autocast:
-        """Mixed half precision, or full precision on cards where half gives NaN."""
-        return torch.autocast("cuda", dtype=torch.float16, enabled=self.half, cache_enabled=False)
-
     def _encode(self) -> Encoded:
-        with self._precision():
+        with torch.autocast("cuda", dtype=torch.float16, cache_enabled=False):
             return Encoded(
                 self.model.feature_encoder(self._img), self.model.context_encoder(self._img)
             )
 
     def _flows(self) -> Tensor:
         m = self.model
-        with self._precision():
+        with torch.autocast("cuda", dtype=torch.float16, cache_enabled=False):
             b = self.slots
             self.corr.build(self._centre_f.expand(b, -1, -1, -1), self._nb)
             hs = m.update_block.hidden_state_size
