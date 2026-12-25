@@ -10,21 +10,27 @@ runs on your PC.
 
 **[⬇ Download AnaHD for Windows](https://github.com/dominic-salas/AnaHD/releases/latest)**  ·  [Project page](https://dvsalas.com/anahd)
 
+Windows 10 or 11, NVIDIA GTX 16 or RTX 20 series or newer. 1.8 GB download, about 5 GB
+installed. A 3-minute flight takes about 10 minutes on an RTX 4070 Ti.
+
+<p align="center"><img src="docs/breakup_before_after.png" alt="One frame with heavy breakup in AnaHD's preview: the recording (left of the line) and AnaHD (right of it)"></p>
+
+One frame with heavy breakup, in the app's preview: the recording left of the line, AnaHD
+right of it. In motion: [46-second before/after video](https://dvsalas.com/assets/video/anahd-before-after.mp4).
+
 <p align="center"><img src="docs/before_after.png" alt="Plain upscale (left) and AnaHD (right), whole frame"></p>
 <p align="center"><img src="docs/before_after_detail.png" alt="Plain upscale (left) and AnaHD (right), 1:1 detail"></p>
 
-Left: the recording's picture area upscaled with plain Lanczos. Right: AnaHD. Same frame of a
+A cleaner recording. Left: its picture area upscaled with plain Lanczos. Right: AnaHD. Same frame of a
 daytime flight at 1920x1440 (4:3). Lower: a 1:1 crop of that frame, bare branches included.
 
 **Who it is for.** Pilots who fly analog without an action camera and want the recording
 they already have to look as good as it can. It does not turn analog into GoPro footage: if
 you need clean video from every flight, carry an action camera.
 
-> **Built for one pilot's gear.** AnaHD is a personal tool, shared as is. Its learned
-> model was trained on one camera, one video link and one DVR, so on your footage it may
-> look different, for better or worse. Read [what that means for you](#made-for-one-setup-what-that-means-for-yours)
-> before judging it, and compare with the **Classic** cleaning, which does not depend on
-> the training footage.
+> **Trained on one setup.** The default Learned cleaning was trained on a BetaFPV C03, one
+> VTX and one DVR. On other gear it may look better or worse, so compare it with **Classic**
+> on a short clip. [What that means for yours](#made-for-one-setup-what-that-means-for-yours)
 
 ## Download
 
@@ -33,6 +39,9 @@ you need clean video from every flight, carry an action camera.
 admin rights), offers a desktop shortcut and a Start-menu entry with an uninstaller, and
 brings everything it needs to run: FFmpeg, PyTorch's CUDA libraries and the model.
 TensorRT (below) is the one optional extra and is not part of the installer.
+
+The installer isn't code-signed, so Windows may warn you when you run it. To check the
+file, compare its SHA-256 with `SHA256SUMS.txt` on the release page.
 
 **Needs**
 - Windows 10 or 11, 64-bit.
@@ -46,7 +55,7 @@ TensorRT (below) is the one optional extra and is not part of the installer.
   AnaHD runs the same steps in plain PyTorch, with the same picture, just slower; nothing
   is blocked. It is about 2.2 GB, too big for the installer, so the app shows a "Download
   TensorRT" button under its header that fetches it from NVIDIA into your own AnaHD folder
-  (`%LOCALAPPDATA%\AnaHD	ensorrt`, no admin rights). You can also get it from
+  (`%LOCALAPPDATA%\AnaHD\tensorrt`, no admin rights). You can also get it from
   [NVIDIA's TensorRT page](https://developer.nvidia.com/tensorrt-getting-started)
   (download the CUDA 12 build, version 10.15). The first time a step uses it, it builds a
   GPU-specific engine (about a minute) and keeps it for later clips.
@@ -246,7 +255,8 @@ checked against a pinned SHA-256. Building the installer and making a release:
 ## Support
 
 AnaHD is free. If it saved your footage and you'd like to say thanks, you can
-[buy me a coffee on Ko-fi](https://ko-fi.com/dvsalas).
+[buy me a coffee on Ko-fi](https://ko-fi.com/dvsalas). A star on the repository makes it
+easier for other pilots to find.
 
 ## Licences and credits
 
