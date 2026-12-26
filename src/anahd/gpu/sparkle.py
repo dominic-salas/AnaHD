@@ -53,7 +53,7 @@ def _cover(n: int, size: float, cut: float = 0.0) -> Tensor:
 class Blocks:
     """The block grid of one picture size, and per-block measurements on it."""
 
-    FEATURES = 26
+    FEATURES = 30
 
     def __init__(
         self, w: int, h: int, size: float, keep: Tensor, at: tuple[float, float] = (0.0, 0.0)
@@ -138,10 +138,15 @@ class Blocks:
                         .clamp_min(0)
                         .sqrt()
                     )
+                    across = (p[:, 1:] - p[:, :-1]).abs() * (keep[:, 1:] * keep[:, :-1])
+                    down = (p[1:] - p[:-1]).abs() * (keep[1:] * keep[:-1])
+                    busy = F.pad(across, (0, 1)) + F.pad(down, (0, 0, 0, 1))
+                    out.append(self.mean(busy) / share)
                 out.append(self.mean(c))
             else:
-                full = F.interpolate(r[None, None], size=(self.h, self.w), mode="nearest")[0, 0]
-                out.append(gain * self.grid_edges(full))
+                for p in (r, c * keep):
+                    full = F.interpolate(p[None, None], size=(self.h, self.w), mode="nearest")
+                    out.append(gain * self.grid_edges(full[0, 0]))
         x = torch.log1p(torch.stack(out)) / 3.0
         return torch.cat((x, self.share[None], seen_b.mean(0)[None], seen_b.amax(0)[None]))
 
@@ -149,7 +154,7 @@ class Blocks:
 class SparkleNet(nn.Module):
     """Block measurements in, one "this block is bad" logit per block out."""
 
-    def __init__(self, width: int = 32) -> None:
+    def __init__(self, width: int = 56) -> None:
         super().__init__()
         self.body = nn.Sequential(
             nn.Conv2d(Blocks.FEATURES, width, 1),
@@ -157,6 +162,8 @@ class SparkleNet(nn.Module):
             nn.Conv2d(width, width, 3, padding=1, padding_mode="replicate"),
             nn.GELU(),
             nn.Conv2d(width, width, 3, padding=1, padding_mode="replicate"),
+            nn.GELU(),
+            nn.Conv2d(width, width, 3, padding=2, dilation=2, padding_mode="replicate"),
             nn.GELU(),
             nn.Conv2d(width, 1, 1),
         )
@@ -187,6 +194,7 @@ class SparkleConfig:
     reach: int = 45  # how far ahead a good frame is looked for when frames are lost
     still: float = 0.08  # px: a neighbour with less motion than this may be a repeat
     moving: float = 0.4  # px per frame: ... if the others move at least this much
+    same: float = 6.0  # a block this close to the one before it in time may be left over
     match_sigma: float = 10.0  # difference from the sources' consensus halving a weight
     second_hand: float = 0.02  # weight of a rebuilt block as a source, next to a recorded one
     stray: float = 8.0  # px: motion this far off the camera's own is halved towards it
@@ -221,6 +229,7 @@ class _Held:
     share: float = 0.0
     offsets: list[int] = field(default_factory=list)
     flow: Tensor | None = None
+    stale: Tensor | None = None  # (ny, nx) bool: blocks as they were in the frame before
     tidy: Frame | None = None  # with a first repair, to follow motion on
 
 
@@ -259,6 +268,8 @@ class SparkleRepair:
 
     def push(self, f: Frame) -> Iterator[Frame]:
         self.held[self.count] = _Held(f, self.count)
+        if self.count:
+            self.held[self.count].stale = self._unchanged(f, self.held[self.count - 1].raw)
         self.count += 1
         yield from self._advance(end=False)
 
@@ -360,9 +371,36 @@ class SparkleRepair:
             near, frames = [near[i] for i in pick], [frames[i] for i in pick]
             flow = flow[pick]
         warped = self._warp(flow, frames)
+        for i, n in enumerate(near):
+            stale = self._leftover(t, n)
+            others = [j for j, m in enumerate(near) if abs(m - t) > 1]
+            if stale is not None and others:
+                j = min(others, key=lambda j: abs(near[j] - n))
+                m = self.b.paint(stale)
+                mc = m[::2, ::2]
+                for w, at in zip(warped, (m, mc, mc, m), strict=True):
+                    w[i] = torch.where(at, w[j], w[i])
         idx = [min(i, len(near) - 1) for i in range(len(self.WINDOW))]
         x = self.b.measure(raw.y, raw.u, raw.v, *(w[idx] for w in warped))
         return torch.sigmoid(self.net(x[None]))[0], near, flow, frames
+
+    def _unchanged(self, f: Frame, last: Frame) -> Tensor:
+        """Blocks that show what they showed one frame earlier. What does not arrive in time
+        the goggles leave as it was, sparkles and all, so there the two frames are one and
+        the same witness. (On a scene that stands still this is all of it: no harm, the
+        frames one further away are asked instead.)"""
+        b = self.b
+        k, kc = b.share.clamp_min(0.05), b.share_c.clamp_min(0.05)
+        d = b.mean((f.y - last.y).abs() * b.keep) / k
+        for p, q in ((f.u, last.u), (f.v, last.v)):
+            d = torch.maximum(d, b.mean((p - q).abs() * b.keep_c) / kc)
+        return d < self.cfg.same
+
+    def _leftover(self, t: int, n: int) -> Tensor | None:
+        """Where frames ``t`` and ``n`` next to it are the same witness."""
+        if abs(n - t) != 1 or max(n, t) not in self.held:
+            return None
+        return self.held[max(n, t)].stale
 
     def _moving(self, near: list[int], flow: Tensor, t: int) -> list[int]:
         """Which of the frames ``near`` are not a repeat of frame ``t``."""
@@ -453,7 +491,7 @@ class SparkleRepair:
     def _estimate(self, h: _Held, flow: Tensor, wary: bool) -> tuple[Planes, Tensor]:
         """The picture as the neighbours have it, and the blocks that are bad next to it:
         next to neighbours whose own bad blocks are known by now and filled in."""
-        srcs = [self._source(h.n + d, f, abs(d)) for d, f in zip(h.offsets, flow, strict=True)]
+        srcs = [self._source(h, h.n + d, f) for d, f in zip(h.offsets, flow, strict=True)]
         y, u, v, wy, wu, wv, good = self._blend(srcs)
         gc = ops.area_half(good)
         tidy = (y + (wy - y) * good, u + (wu - u) * gc, v + (wv - v) * gc)
@@ -464,14 +502,16 @@ class SparkleRepair:
         found = self._mark(torch.sigmoid(self.net(x[None]))[0], wary)
         return (y, u, v), found & ~self.rim_blocks
 
-    def _source(self, n: int, flow: Tensor, far: int) -> tuple[Frame, Tensor, Tensor, float]:
-        """Frame ``n`` to rebuild from: finished if it is, else as recorded."""
+    def _source(self, h: _Held, n: int, flow: Tensor) -> tuple[Frame, Tensor, Tensor, float]:
+        """Frame ``n`` to rebuild frame ``h`` from: finished if it is, else as recorded."""
         if n in self.done:
             f, bad = self.done[n]
-            return f, bad, flow, 1.0 / far
-        o = self.held[n]
-        bad = torch.zeros_like(self.b.share, dtype=torch.bool) if o.bad is None else o.bad
-        return o.raw, bad, flow, 1.0 / far
+        else:
+            o = self.held[n]
+            f = o.raw
+            bad = torch.zeros_like(self.b.share, dtype=torch.bool) if o.bad is None else o.bad
+        stale = self._leftover(h.n, n)
+        return f, bad if stale is None else bad | stale, flow, 1.0 / abs(n - h.n)
 
     def _overlay(self, h: _Held) -> Tensor | None:
         """Pixels that show the same in the recorded frames before and after without
