@@ -168,6 +168,9 @@ def load_net(device: torch.device) -> SparkleNet:
 class SparkleConfig:
     bad: float = 0.25  # a block at least this likely to be bad is rebuilt
     near: float = 0.08  # ... and this likely next to one (damage comes in runs)
+    wary: float = 0.2  # both limits times this in a badly damaged frame, where a missed
+    #   block is the greater harm; reached at the share of bad blocks below
+    wary_from: float = 0.1
     again: float = 0.03  # share of bad blocks from which motion is followed a second time
     lost: float = 0.45  # share from which the frame's own motion is not trusted at all
     reach: int = 45  # how far ahead a good frame is looked for when frames are lost
@@ -175,7 +178,8 @@ class SparkleConfig:
     moving: float = 0.4  # px per frame: ... if the others move at least this much
     match_sigma: float = 10.0  # difference from the sources' consensus halving a weight
     second_hand: float = 0.02  # weight of a rebuilt block as a source, next to a recorded one
-    overlay: float = 14.0  # a pixel this close to both neighbours, unmoved, is OSD: kept
+    overlay: float = 20.0  # a pixel this close to its neighbours, unmoved, is OSD: kept
+    edge: int = 7  # px: the recording's outermost lines are dark and stay put
 
 
 @dataclass
@@ -232,6 +236,10 @@ class SparkleRepair:
         self.done: dict[int, tuple[Frame, Tensor]] = {}  # the last ones out; rebuilt blocks
         self._run = 0
         self.osd_near = ops.dilate(1.0 - blocks.keep, 3)
+        e = self.cfg.edge
+        self.rim = torch.ones_like(blocks.keep)
+        self.rim[e:-e, e:-e] = 0.0
+        self.rim_blocks = blocks.mean(self.rim) > 0
         h, w = blocks.h, blocks.w
         self.grid = _grid(w, h, dev)
         self.grid_c = _grid(w // 2, h // 2, dev)
@@ -335,9 +343,11 @@ class SparkleRepair:
     def _mark(self, p: Tensor) -> Tensor:
         # A block all but covered by OSD cannot be judged: it goes with the ones around it.
         known = (self.b.share > 0.2).float()
-        sure = (p > self.cfg.bad).float() * known
+        damage = ((p > self.cfg.bad).float() * known).mean() / self.cfg.wary_from
+        k = 1.0 - (1.0 - self.cfg.wary) * damage.clamp(max=1.0)
+        sure = (p > self.cfg.bad * k).float() * known
         around = ops.box_mean(sure, 3) / ops.box_mean(known, 3).clamp_min(1e-3)
-        near = (ops.dilate3(sure) > 0) & (p > self.cfg.near) & (known > 0)
+        near = (ops.dilate3(sure) > 0) & (p > self.cfg.near * k) & (known > 0)
         return (sure > 0) | near | ((known == 0) & (around > 0.3))
 
     # --- rebuilding ---
@@ -357,12 +367,14 @@ class SparkleRepair:
                 return h.raw, bad
             y, u, v = self._blend(srcs)[:3]
             est = y, u, v
+        elif h.share == 0 and all(self._share(h.n + d) == 0 for d in h.offsets):
+            return h.raw, none  # a clean stretch: nothing to look at twice
         else:
             flow = self._fill_flow(h.flow, bad)
             est, bad = self._estimate(h, flow, bad)
             if h.share > self.cfg.again:
                 # Follow the motion once more, on the repaired picture and repaired neighbours.
-                rough = self._paste(h.raw, bad, *est, overlay=self._overlay(h, est[0]))
+                rough = self._paste(h.raw, bad, *est, overlay=self._overlay(h))
                 flow = self.flow(rough, [self._look(h.n + d) for d in h.offsets])
                 est, bad = self._estimate(h, flow, bad)
         n = int(bad.sum())
@@ -370,7 +382,11 @@ class SparkleRepair:
             return h.raw, none  # nothing found: the recording, bit for bit
         self.stats.touched += 1
         self.stats.blocks += n
-        return self._paste(h.raw, bad, *est, overlay=self._overlay(h, est[0])), bad
+        return self._paste(h.raw, bad, *est, overlay=self._overlay(h)), bad
+
+    def _share(self, n: int) -> float:
+        o = self.held.get(n)
+        return 0.0 if o is None else o.share
 
     def _estimate(
         self, h: _Held, flow: Tensor, bad: Tensor
@@ -385,7 +401,9 @@ class SparkleRepair:
         seen = torch.ones_like(good)[idx]
         ty, tu, tv = (w[idx] for w in tidy)
         x = self.b.measure(h.raw.y, h.raw.u, h.raw.v, ty, tu, tv, seen)
-        return (y, u, v), bad | self._mark(torch.sigmoid(self.net(x[None]))[0])
+        # The rim is taken unmoved, which proves nothing about a moving picture there.
+        more = self._mark(torch.sigmoid(self.net(x[None]))[0]) & ~self.rim_blocks
+        return (y, u, v), bad | more
 
     def _source(self, n: int, flow: Tensor, far: int) -> tuple[Frame, Tensor, Tensor, float]:
         """Frame ``n`` to rebuild from: finished if it is, else as recorded."""
@@ -396,19 +414,29 @@ class SparkleRepair:
         bad = torch.zeros_like(self.b.share, dtype=torch.bool) if o.bad is None else o.bad
         return o.raw, bad, flow, 1.0 / far
 
-    def _overlay(self, h: _Held, est: Tensor) -> Tensor | None:
-        """Pixels that show the same in the frames before and after without following the
-        motion, unlike the rebuilt picture ``est``: OSD, drawn by the goggles over the damage
-        and so never damaged itself."""
-        a, b = self.done.get(h.n - 1), self.held.get(h.n + 1)
-        if a is None or b is None:
-            return None
+    def _overlay(self, h: _Held) -> Tensor | None:
+        """Pixels that show the same in the recorded frames before and after without
+        following the motion: OSD, drawn by the goggles over the damage and so never
+        damaged itself."""
         c = h.raw
-        near = torch.maximum((c.y - a[0].y).abs(), (c.y - b.raw.y).abs())
-        off = torch.stack([c.u - a[0].u, c.u - b.raw.u, c.v - a[0].v, c.v - b.raw.v]).abs()
-        same = F.interpolate((off.amax(0) < self.cfg.overlay)[None, None].float(), scale_factor=2)
-        far = (c.y - est).abs() > self.cfg.overlay
-        return ((near < self.cfg.overlay) & far).float() * same[0, 0] * self.osd_near
+
+        def same(n: int) -> Tensor | None:
+            f = self.held.get(n)
+            if f is None:
+                return None
+            tint = torch.maximum((c.u - f.raw.u).abs(), (c.v - f.raw.v).abs())
+            tint = F.interpolate(tint[None, None], scale_factor=2)[0, 0]
+            return torch.maximum((c.y - f.raw.y).abs(), tint) < self.cfg.overlay
+
+        # On both sides: a repeated frame shows the same damage, but only on one.
+        before = [m for m in (same(h.n - 1), same(h.n - 2)) if m is not None]
+        after = [m for m in (same(h.n + 1), same(h.n + 2)) if m is not None]
+        if not before or not after:
+            return None
+        still = torch.stack(before).any(0) & torch.stack(after).any(0)
+        # A stroke is more than a pixel; a chance match in the noise is not.
+        whole = ops.box_mean(still.float() * self.osd_near, 3) > 0.4
+        return whole.float() * self.osd_near
 
     def _bridge(self, h: _Held) -> list[tuple[Frame, Tensor, Tensor, float]]:
         """Sources for a lost frame: the last finished frame and the next good one, with the
@@ -452,10 +480,15 @@ class SparkleRepair:
         full = F.interpolate(out, size=flow.shape[-2:], mode="bilinear", align_corners=False)
         return torch.where(self.b.paint(good) > 0.5, flow, full)
 
-    def _warp(self, flow: Tensor, frames: list[Frame]) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+    def _warp(
+        self, flow: Tensor, frames: list[Frame], keep: Tensor | None = None
+    ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+        """``frames`` moved onto the centre frame, and where each shows picture (``keep``)."""
         s, (h, w) = len(frames), (self.b.h, self.b.w)
-        g = _norm(self.grid + flow)
-        gc = _norm(self.grid_c + ops.area_half(flow) * 0.5)
+        e = float(self.cfg.edge)
+        g = _norm(_indoors(self.grid + flow, e))
+        gc = _norm(_indoors(self.grid_c + ops.area_half(flow) * 0.5, e / 2))
+        area = self.b.keep if keep is None else keep
 
         def take(p: list[Tensor], at: Tensor, mode: str) -> Tensor:
             return F.grid_sample(
@@ -463,7 +496,10 @@ class SparkleRepair:
             )[:, 0]
 
         seen = F.grid_sample(
-            self.b.keep.expand(s, 1, h, w), g, padding_mode="zeros", align_corners=True
+            area.expand(s, 1, h, w),
+            _norm(self.grid + flow),
+            padding_mode="zeros",
+            align_corners=True,
         )[:, 0]
         return (
             take([f.y for f in frames], g, "bicubic"),
@@ -481,8 +517,11 @@ class SparkleRepair:
         """The sources' good blocks, warped and averaged; one that disagrees with the rest
         counts less, and a finished frame's rebuilt blocks count only where no recorded one
         is good. Returns the planes, the warped sources and where each is good."""
-        flow = torch.stack([f for _, _, f, _ in srcs])
-        wy, wu, wv, seen = self._warp(flow, [f for f, _, _, _ in srcs])
+        flow = torch.stack([f for _, _, f, _ in srcs]) * (1.0 - self.rim)
+        wy, wu, wv, seen = self._warp(
+            flow, [f for f, _, _, _ in srcs], self.b.keep * (1.0 - self.rim)
+        )
+        seen = torch.where(self.rim > 0, self.b.keep, seen)
         bad = F.grid_sample(
             torch.stack([self._soft(b) for _, b, _, _ in srcs])[:, None],
             _norm(self.grid + flow),
@@ -495,9 +534,16 @@ class SparkleRepair:
         done = [any(f is d for d, _ in self.done.values()) for f, _, _, _ in srcs]
         safe = torch.tensor(done, device=wy.device, dtype=torch.float32)[:, None, None]
         w = torch.maximum(good, self.cfg.second_hand * safe * seen) * k
-        blur = ops.gaussian(wy, 1.2)
-        mean = (w * blur).sum(0) / w.sum(0).clamp_min(1e-6)
-        w = w / (1.0 + ((blur - mean).abs() / self.cfg.match_sigma) ** 2)
+        off = torch.zeros_like(w)
+        for p in (wy, wu, wv):
+            q = ops.gaussian(p, 1.2 if p is wy else 0.8)
+            wq = w if p is wy else ops.area_half(w)
+            # A gap bridged has two sources: the first, a finished frame, is the sure one.
+            all_of = (wq * q).sum(0) / wq.sum(0).clamp_min(1e-6)
+            mean = q[0] if len(srcs) == 2 else all_of
+            d = (q - mean).abs()
+            off += d if p is wy else F.interpolate(d[:, None], scale_factor=2)[:, 0]
+        w = w / (1.0 + (off / self.cfg.match_sigma) ** 2)
         w = w + 1e-5 * k * (safe + 1e-3)
         wc = ops.area_half(w)
         return (
@@ -543,6 +589,13 @@ def _grid(w: int, h: int, device: torch.device) -> Tensor:
         indexing="ij",
     )
     return torch.stack([x, y])
+
+
+def _indoors(pos: Tensor, edge: float) -> Tensor:
+    """Positions outside the picture brought in to ``edge`` pixels from its border."""
+    size = torch.tensor(pos.shape[-1:-3:-1], device=pos.device, dtype=pos.dtype)[:, None, None]
+    pos = torch.where(pos < 0, torch.full_like(pos, edge), pos)
+    return torch.where(pos > size - 1, size - 1 - edge, pos)
 
 
 def _norm(pos: Tensor) -> Tensor:
