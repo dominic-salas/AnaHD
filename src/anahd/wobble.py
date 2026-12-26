@@ -31,6 +31,7 @@ from anahd.steady import BoolMask, _ramp, _smooth, _window_min
 F64 = NDArray[np.float64]
 KNOTS = 40  # heights the motion is measured at; vibration bends a picture 2-3 times over
 TERMS = 3  # along a row, with s from -1 (left edge) to 1: constant, s, s*s - 1/3
+CONTRAST = 3.0  # how far local contrast may be raised before features are looked for
 FIXED_OUTLINE = 0.55  # share of samples' outlines that agree (scene 0.2-0.3, a duct 0.8+)
 BORDER_EASE = 0.05  # of the width: from no correction at the border to all of it
 
@@ -148,6 +149,8 @@ def measure(
 
     def shrink(y: Plane) -> Plane:
         out = cv2.resize(y, size, interpolation=cv2.INTER_AREA) if scale != 1 else y
+        # Local contrast evened out, so plain grass gives as much to follow as a building.
+        out = cv2.createCLAHE(CONTRAST, (12, 9)).apply(out)
         return np.asarray(cv2.GaussianBlur(out, (0, 0), 0.8), dtype=np.uint8)
 
     def pair(a: Future[Plane], b: Future[Plane]) -> F64 | None:
