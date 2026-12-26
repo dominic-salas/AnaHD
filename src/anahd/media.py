@@ -16,6 +16,7 @@ import subprocess
 import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 from typing import IO
 
@@ -99,7 +100,7 @@ def probe(path: Path) -> VideoInfo:
             "-select_streams",
             "v:0",
             "-show_entries",
-            "stream=width,height,r_frame_rate,pix_fmt,color_range,color_space,sample_aspect_ratio:format=duration",
+            "stream=width,height,r_frame_rate,avg_frame_rate,pix_fmt,color_range,color_space,sample_aspect_ratio:format=duration",
             "-of",
             "json",
             str(path),
@@ -123,12 +124,26 @@ def probe(path: Path) -> VideoInfo:
     return VideoInfo(
         width=int(stream["width"]),
         height=int(stream["height"]),
-        fps=str(stream["r_frame_rate"]),
+        fps=_frame_rate(str(stream["r_frame_rate"]), str(stream.get("avg_frame_rate", ""))),
         full_range=full,
         bt709=stream.get("color_space") == "bt709",
         duration=float(data.get("format", {}).get("duration", 0.0)),
         sar=_ratio(str(stream.get("sample_aspect_ratio", "1:1"))),
     )
+
+
+def _frame_rate(stated: str, average: str) -> str:
+    """The rate frames really come at. HDZero goggles' 90 fps recordings state 180 (H.264
+    counts two fields a frame), twice what the file's length and frame count give; written
+    at the stated rate, the cleaned video would play at double speed."""
+    try:
+        rate, avg = Fraction(stated), Fraction(average)
+    except (ValueError, ZeroDivisionError):
+        return stated
+    if avg > 0 and abs(rate / avg - 2) < Fraction(1, 100):
+        rate /= 2
+        return f"{rate.numerator}/{rate.denominator}"
+    return stated
 
 
 def _ratio(text: str) -> float:

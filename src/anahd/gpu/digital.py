@@ -1,31 +1,87 @@
 """The digital path: an HDZero recording is upscaled without any analog cleaning.
 
 A digital FPV link has none of the analog damage AnaHD repairs: no snow, no line tearing,
-no colour bleed, no sync loss. Its own trouble is compression, and the damage when the
-link breaks up is made of coded blocks (a different thing, which the analog repair would
-misread). So the clip skips alignment, repair, destriping and derainbowing and is not
-blended with its neighbours; what is left is the upscale and the look.
+no colour bleed, no sync loss. The damage when the link breaks up is made of coded blocks
+("sparkles"), which the analog repair would misread; :mod:`anahd.gpu.sparkle` rebuilds them.
+Everything else stays as recorded: no destriping or derainbowing, no blending with the
+neighbours; what is left is the upscale and the look.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import numpy as np
+import torch
+import torch.nn.functional as F
 from torch import Tensor
 
+from anahd.gpu import ops
+from anahd.gpu.flow import Flow
+from anahd.gpu.sparkle import Blocks, Frame, SparkleRepair, block_size, load_net
+from anahd.media import Crop, VideoInfo
 from anahd.pipeline import Measured
 from anahd.remaster.params import RemasterParams
 
 if TYPE_CHECKING:
-    from anahd.gpu.pipeline import GpuConfig
+    from anahd.gpu.pipeline import Cleaner, GpuConfig, Prepared
 
 
 def config(gcfg: GpuConfig) -> GpuConfig:
     """The GPU settings for the digital path: no repair, no restorer (it is trained on
     analog damage), the SPAN upscaler for the 2x."""
     return replace(gcfg, digital=True, repair=False, learned=None, ai=True)
+
+
+def _corner(crop: Crop, info: VideoInfo) -> tuple[float, float]:
+    """Where the crop starts in the camera's own frame, in the crop's pixels. The goggles
+    record a 4:3 camera in the middle of a 16:9 frame."""
+    w = crop.src_width or crop.width
+    four_three = info.height * 4 // 3
+    left = (info.width - four_three) // 2 if w <= four_three else 0
+    scale = crop.width / w
+    return (crop.x - left) * scale, crop.y * scale
+
+
+def sparkle_repair(cleaner: Cleaner, crop: Crop, osd: np.ndarray, fps: float) -> SparkleRepair:
+    """The breakup repair for one recording, following motion as the analog path does."""
+    dev, w, h = cleaner.dev, crop.width, crop.height
+    flow = Flow(cleaner.small, len(SparkleRepair.WINDOW), cleaner.gcfg.flow_iters, dev)
+
+    def prepare(f: Frame) -> None:
+        small = F.interpolate(f.y[None, None], size=cleaner.small[::-1], mode="area")[0, 0]
+        f.motion = flow.encode(small), ops.gaussian(f.y, 1.0) / 255.0
+
+    def follow(centre: Frame, others: list[Frame]) -> Tensor:
+        for f in (centre, *others):
+            if f.motion is None:
+                prepare(f)
+        flows = flow.flows(centre.motion[0], [f.motion[0] for f in others])[: len(others)]
+        full = F.interpolate(flows, size=(h, w), mode="bilinear", align_corners=False)
+        full = full / cleaner.cfg.flow_scale
+        return cleaner.refine(centre.motion[1], torch.stack([f.motion[1] for f in others]), full)
+
+    keep = torch.from_numpy(1.0 - np.ascontiguousarray(osd).astype(np.float32)).to(dev)
+    size = block_size(cleaner.info.height, fps) * h / (crop.src_height or h)
+    blocks = Blocks(w, h, size, keep, at=_corner(crop, cleaner.info))
+    return SparkleRepair(blocks, load_net(dev), follow)
+
+
+def repaired(frames: Iterator[Prepared], repair: SparkleRepair) -> Iterator[Prepared]:
+    """``frames`` with their breakup rebuilt; a frame without any is handed on as it is."""
+    waiting: list[Prepared] = []
+
+    def out(done: Iterator[Frame]) -> Iterator[Prepared]:
+        for f in done:
+            p = waiting.pop(0)
+            yield p if f.y is p.y else replace(p, y=f.y, u=f.u, v=f.v)
+
+    for p in frames:
+        waiting.append(p)
+        yield from out(repair.push(Frame(p.y, p.u, p.v)))
+    yield from out(repair.flush())
 
 
 def restore(y: Tensor, u: Tensor, v: Tensor) -> tuple[Tensor, Tensor, Tensor]:

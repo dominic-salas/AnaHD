@@ -1,0 +1,547 @@
+"""HDZero breakup: find the sparkles and rebuild what is under them.
+
+HDZero sends every frame on its own, as 8x8 blocks with no reference to other frames. When
+the link weakens, single blocks decode to noise ("sparkles"), then whole bands, then most of
+the frame. So a bad block sits exactly on the camera's block grid, and the next frame, 1/90
+or 1/60 s later, is damaged somewhere else: what a sparkle hides is nearly always intact in
+a neighbour.
+
+Each frame's neighbours are warped onto it (:mod:`anahd.gpu.flow`). :class:`Blocks` measures,
+for every block, how far it is from each of them and whether the difference has edges on the
+block grid; :class:`SparkleNet`, a very small network, turns that into "bad" or "good"; bad
+blocks are replaced by the neighbours' good ones. The goggles draw the OSD after decoding, so
+OSD strokes are never damaged and are kept.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import torch
+import torch.nn.functional as F
+from torch import Tensor, nn
+
+from anahd.gpu import ops
+
+WEIGHTS = Path(__file__).with_name("sparkle.pt")
+BLOCK = 8  # the codec's block, in the camera's own pixels
+
+
+def block_size(height: int, fps: float) -> float:
+    """The block size in the recording's pixels. The 90 fps mode sends 540 lines, which the
+    goggles stretch to the recording's 720; the other modes are recorded 1:1."""
+    return BLOCK * height / 540 if fps > 75 else float(BLOCK)
+
+
+def _cover(n: int, size: float, cut: float = 0.0) -> Tensor:
+    """(cells, n): each cell's share of every pixel, rows summing to 1. The first cell
+    starts ``cut`` pixels before the picture."""
+    cells = math.ceil((n + cut) / size - 1e-3)
+    lo = torch.arange(cells)[:, None] * size - cut
+    px = torch.arange(n)[None]
+    c = (torch.minimum(lo + size, px + 1.0) - torch.maximum(lo, px.float())).clamp_min(0.0)
+    return c / c.sum(1, keepdim=True).clamp_min(1e-6)
+
+
+class Blocks:
+    """The block grid of one picture size, and per-block measurements on it."""
+
+    FEATURES = 26
+
+    def __init__(
+        self, w: int, h: int, size: float, keep: Tensor, at: tuple[float, float] = (0.0, 0.0)
+    ) -> None:
+        """``keep``: (h, w) 1 on the picture, 0 on OSD strokes. ``at``: where the picture's
+        top left corner is in the camera's whole frame."""
+        cut_x, cut_y = at[0] % (2 * size), at[1] % size  # chroma blocks are two wide
+        dev = keep.device
+        self.w, self.h, self.size = w, h, size
+        self.rows, self.cols = _cover(h, size, cut_y).to(dev), _cover(w, size, cut_x).to(dev)
+        self.ny, self.nx = self.rows.shape[0], self.cols.shape[0]
+        # Chroma is sent at half width: one chroma block is two luma blocks wide.
+        self.rows_c = _cover(h // 2, size / 2, cut_y / 2).to(dev)
+        self.cols_c = _cover(w // 2, size, cut_x / 2).to(dev)
+        self.keep = keep
+        self.keep_c = F.avg_pool2d(keep[None, None], 2)[0, 0]
+        self.share = self.mean(keep)
+        self.share_c = self.mean(self.keep_c)
+        at_y = (torch.arange(self.ny + 1) * size - cut_y).round().long()
+        at_x = (torch.arange(self.nx + 1) * size - cut_x).round().long()
+        self.up, self.down = (at_y - 2).clamp(0, h - 1).to(dev), (at_y + 1).clamp(0, h - 1).to(dev)
+        self.left, self.right = (
+            (at_x - 2).clamp(0, w - 1).to(dev),
+            (at_x + 1).clamp(0, w - 1).to(dev),
+        )
+        # Which block each pixel is in, for painting a block map back onto the picture.
+        self.of_y = ((torch.arange(h) + cut_y) / size + 1e-4).long().clamp_max(self.ny - 1).to(dev)
+        self.of_x = ((torch.arange(w) + cut_x) / size + 1e-4).long().clamp_max(self.nx - 1).to(dev)
+
+    def mean(self, x: Tensor) -> Tensor:
+        """Mean of each block of a luma-size or chroma-size plane, on the luma block grid."""
+        if x.shape[-1] == self.w:
+            return self.rows @ x @ self.cols.T
+        m = self.rows_c @ x @ self.cols_c.T
+        return m.repeat_interleave(2, -1)[..., : self.nx]
+
+    def paint(self, blocks: Tensor) -> Tensor:
+        """A (..., ny, nx) block map as a (..., h, w) picture."""
+        return blocks[..., self.of_y, :][..., self.of_x]
+
+    def grid_edges(self, r: Tensor) -> Tensor:
+        """How sharply ``r`` (h, w) jumps at each block's border: the mean over its sides,
+        the weakest left out (a run of bad blocks has soft sides within it)."""
+        jump_x = self.rows @ (r[:, self.right] - r[:, self.left]).abs()
+        jump_y = (r[self.down] - r[self.up]).abs() @ self.cols.T
+        s = torch.stack((jump_x[:, :-1], jump_x[:, 1:], jump_y[:-1], jump_y[1:]))
+        return (s.sum(0) - s.amin(0)) / 3
+
+    def measure(
+        self, y: Tensor, u: Tensor, v: Tensor, wy: Tensor, wu: Tensor, wv: Tensor, seen: Tensor
+    ) -> Tensor:
+        """(FEATURES, ny, nx) from the frame (planes in 0..255), its neighbours warped onto
+        it (S, ...) and where each shows picture at all (S, h, w)."""
+        out = []
+        seen_b = self.mean(seen)
+        for c, wc in ((y, wy), (u, wu), (v, wv)):
+            luma = c.shape[-1] == self.w
+            keep, share = (self.keep, self.share) if luma else (self.keep_c, self.share_c)
+            gain = 1.0 if luma else 2.0
+            share = share.clamp_min(0.05)
+            s = wc.sort(0).values
+            mid = s[1:-1].mean(0) if len(s) > 2 else s.mean(0)
+            r = (c - mid) * keep
+            d = self.mean((c - wc).abs() * keep) / share
+            d = d + 64.0 * (1.0 - seen_b)  # a neighbour that shows nothing there says nothing
+            out += list(gain * d.sort(0).values[[0, 1, -1]])
+            out.append(gain * (self.mean(r) / share).abs())
+            out.append(gain * self.mean((s[-2] - s[1]).abs() * keep) / share)
+            if luma:
+                out.append(self.grid_edges(r))
+                out.append(self.grid_edges(c * keep))
+                out.append(self.grid_edges(mid * keep))
+                for p in (c, mid):
+                    out.append((self.mean((p * p) * keep) / share
+                                - (self.mean(p * keep) / share) ** 2).clamp_min(0).sqrt())
+                out.append(self.mean(c))
+            else:
+                full = F.interpolate(r[None, None], size=(self.h, self.w), mode="nearest")[0, 0]
+                out.append(gain * self.grid_edges(full))
+        x = torch.log1p(torch.stack(out)) / 3.0
+        return torch.cat((x, self.share[None], seen_b.mean(0)[None], seen_b.amax(0)[None]))
+
+
+class SparkleNet(nn.Module):
+    """Block measurements in, one "this block is bad" logit per block out."""
+
+    def __init__(self, width: int = 32) -> None:
+        super().__init__()
+        self.body = nn.Sequential(
+            nn.Conv2d(Blocks.FEATURES, width, 1),
+            nn.GELU(),
+            nn.Conv2d(width, width, 3, padding=1, padding_mode="replicate"),
+            nn.GELU(),
+            nn.Conv2d(width, width, 3, padding=1, padding_mode="replicate"),
+            nn.GELU(),
+            nn.Conv2d(width, 1, 1),
+        )
+
+    def forward(self, x: Tensor) -> Tensor:
+        out: Tensor = self.body(x)[:, 0]
+        return out
+
+
+def load_net(device: torch.device) -> SparkleNet:
+    """The trained detector (made by ``tools/sparkle_train.py``), shipped with the program."""
+    net = SparkleNet()
+    net.load_state_dict(torch.load(WEIGHTS, map_location="cpu", weights_only=True))
+    return net.to(device).eval()
+
+
+@dataclass(frozen=True)
+class SparkleConfig:
+    bad: float = 0.25  # a block at least this likely to be bad is rebuilt
+    near: float = 0.08  # ... and this likely next to one (damage comes in runs)
+    again: float = 0.03  # share of bad blocks from which motion is followed a second time
+    lost: float = 0.45  # share from which the frame's own motion is not trusted at all
+    reach: int = 45  # how far ahead a good frame is looked for when frames are lost
+    still: float = 0.08  # px: a neighbour with less motion than this may be a repeat
+    moving: float = 0.4  # px per frame: ... if the others move at least this much
+    match_sigma: float = 10.0  # difference from the sources' consensus halving a weight
+    second_hand: float = 0.02  # weight of a rebuilt block as a source, next to a recorded one
+    overlay: float = 14.0  # a pixel this close to both neighbours, unmoved, is OSD: kept
+
+
+@dataclass
+class Frame:
+    """One frame's planes, full range 0..255, chroma at half size."""
+
+    y: Tensor
+    u: Tensor
+    v: Tensor
+    motion: Any = None  # what the flow keeps of this frame
+
+
+@dataclass
+class SparkleStats:
+    frames: int = 0
+    touched: int = 0  # frames with any block rebuilt
+    blocks: int = 0  # blocks rebuilt
+    lost: int = 0  # frames too damaged to follow their own motion
+    longest: int = 0  # the longest run of lost frames
+    shares: list[float] = field(default_factory=list)  # share of bad blocks, frame by frame
+
+
+@dataclass
+class _Held:
+    raw: Frame
+    n: int
+    bad: Tensor | None = None  # (ny, nx) bool, once judged
+    share: float = 0.0
+    offsets: list[int] = field(default_factory=list)
+    flow: Tensor | None = None
+    tidy: Frame | None = None  # with a first repair, to follow motion on
+
+
+# (centre, neighbours) -> (S, 2, h, w): where each centre pixel is in each neighbour.
+FlowFn = Callable[[Frame, list[Frame]], Tensor]
+
+
+class SparkleRepair:
+    """Streaming repair: ``push`` each frame, get the finished ones back in order."""
+
+    WINDOW = (-2, -1, 1, 2)
+
+    def __init__(
+        self, blocks: Blocks, net: SparkleNet, flow: FlowFn, cfg: SparkleConfig | None = None
+    ) -> None:
+        self.b, self.net, self.flow = blocks, net, flow
+        self.cfg = cfg or SparkleConfig()
+        dev = blocks.keep.device
+        self.stats = SparkleStats()
+        self.held: dict[int, _Held] = {}
+        self.count = 0  # frames taken in
+        self.judged = 0  # frames below this have been judged
+        self.next = 0  # the next frame to hand out
+        self.done: dict[int, tuple[Frame, Tensor]] = {}  # the last ones out; rebuilt blocks
+        self._run = 0
+        self.osd_near = ops.dilate(1.0 - blocks.keep, 3)
+        h, w = blocks.h, blocks.w
+        self.grid = _grid(w, h, dev)
+        self.grid_c = _grid(w // 2, h // 2, dev)
+
+    # --- streaming ---
+
+    def push(self, f: Frame) -> Iterator[Frame]:
+        self.held[self.count] = _Held(f, self.count)
+        self.count += 1
+        yield from self._advance(end=False)
+
+    def flush(self) -> Iterator[Frame]:
+        yield from self._advance(end=True)
+
+    def _advance(self, end: bool) -> Iterator[Frame]:
+        last = self.count - 1
+        while self.judged <= last and (end or self.judged + 2 <= last):
+            self._judge(self.held[self.judged])
+            self.judged += 1
+        while self.next <= last and self._ready(self.next, end):
+            t = self.next
+            out, bad = self._rebuild(self.held[t])
+            self.done[t] = out, bad
+            self.next += 1
+            self.done.pop(t - 3, None)
+            self.held.pop(t - 3, None)
+            yield out
+
+    def _ready(self, t: int, end: bool) -> bool:
+        if t >= self.judged:
+            return False
+        if end and self.judged == self.count:
+            return True
+        if self.judged <= t + 2:
+            return False
+        if self.held[t].share < self.cfg.lost:
+            return True
+        return self._after(t) is not None or self.judged > t + self.cfg.reach
+
+    def _after(self, t: int) -> int | None:
+        """The next judged frame that is not lost."""
+        for n in range(t + 1, min(self.judged, t + self.cfg.reach + 1)):
+            if self.held[n].share < self.cfg.lost:
+                return n
+        return None
+
+    # --- which blocks are bad ---
+
+    def _around(self, t: int) -> list[int]:
+        return [t + d for d in self.WINDOW if 0 <= t + d < self.count]
+
+    def _judge(self, h: _Held) -> None:
+        near = self._around(h.n)
+        self.stats.frames += 1
+        if not near:
+            return
+        frames = [self.held[n].raw for n in near]
+        flow = self.flow(h.raw, [self._look(n) for n in near])
+        p, near, flow, frames = self._score(h.raw, near, flow, frames, h.n)
+        bad = self._mark(p)
+        share = float(bad.float().mean())
+        if share > self.cfg.again:
+            # Many bad blocks mislead the motion: follow it again on a first repair.
+            warped = self._warp(flow, frames)
+            tidy = self._paste(h.raw, bad, *(self._middle(x) for x in warped[:3]))
+            frames = [self.held[n].raw for n in near]
+            flow = self.flow(tidy, [self._look(n) for n in near])
+            p, near, flow, _ = self._score(h.raw, near, flow, frames, h.n)
+            h.tidy = tidy
+            bad = self._mark(p)
+            share = float(bad.float().mean())
+        h.bad, h.share, h.offsets, h.flow = bad, share, [n - h.n for n in near], flow
+        self.stats.shares.append(share)
+
+    def _look(self, n: int) -> Frame:
+        """Frame ``n`` as motion is best followed on it: with the least damage."""
+        if n in self.done:
+            return self.done[n][0]
+        o = self.held[n]
+        return o.raw if o.tidy is None else o.tidy
+
+    def _score(
+        self, raw: Frame, near: list[int], flow: Tensor, frames: list[Frame], t: int
+    ) -> tuple[Tensor, list[int], Tensor, list[Frame]]:
+        """Each block's chance of being bad, and the neighbours that had a say: when the
+        link drops a frame the goggles show the last one again, sparkles and all, and such a
+        repeat must not vouch for them."""
+        step = torch.tensor([abs(n - t) for n in near], device=flow.device)
+        move = flow.square().sum(1).sqrt()[:, ::8, ::8].flatten(1).median(1).values
+        rate = (move / step).amax()
+        ok = ((move > self.cfg.still) | (rate < self.cfg.moving)).tolist()
+        if not all(ok) and any(ok):
+            pick = [i for i, good in enumerate(ok) if good]
+            near, frames = [near[i] for i in pick], [frames[i] for i in pick]
+            flow = flow[pick]
+        warped = self._warp(flow, frames)
+        idx = [min(i, len(near) - 1) for i in range(len(self.WINDOW))]
+        x = self.b.measure(raw.y, raw.u, raw.v, *(w[idx] for w in warped))
+        return torch.sigmoid(self.net(x[None]))[0], near, flow, frames
+
+    def _mark(self, p: Tensor) -> Tensor:
+        # A block all but covered by OSD cannot be judged: it goes with the ones around it.
+        known = (self.b.share > 0.2).float()
+        sure = (p > self.cfg.bad).float() * known
+        around = ops.box_mean(sure, 3) / ops.box_mean(known, 3).clamp_min(1e-3)
+        near = (ops.dilate3(sure) > 0) & (p > self.cfg.near) & (known > 0)
+        return (sure > 0) | near | ((known == 0) & (around > 0.3))
+
+    # --- rebuilding ---
+
+    def _rebuild(self, h: _Held) -> tuple[Frame, Tensor]:
+        lost = h.share >= self.cfg.lost
+        self._run = self._run + 1 if lost else 0
+        self.stats.lost += lost
+        self.stats.longest = max(self.stats.longest, self._run)
+        none = torch.zeros(self.b.ny, self.b.nx, dtype=torch.bool, device=h.raw.y.device)
+        if h.bad is None or h.flow is None:
+            return h.raw, none
+        bad = h.bad
+        if lost:
+            srcs = self._bridge(h)
+            if not srcs:
+                return h.raw, bad
+            y, u, v = self._blend(srcs)[:3]
+            est = y, u, v
+        else:
+            flow = self._fill_flow(h.flow, bad)
+            est, bad = self._estimate(h, flow, bad)
+            if h.share > self.cfg.again:
+                # Follow the motion once more, on the repaired picture and repaired neighbours.
+                rough = self._paste(h.raw, bad, *est, overlay=self._overlay(h, est[0]))
+                flow = self.flow(rough, [self._look(h.n + d) for d in h.offsets])
+                est, bad = self._estimate(h, flow, bad)
+        n = int(bad.sum())
+        if n == 0:
+            return h.raw, none  # nothing found: the recording, bit for bit
+        self.stats.touched += 1
+        self.stats.blocks += n
+        return self._paste(h.raw, bad, *est, overlay=self._overlay(h, est[0])), bad
+
+    def _estimate(
+        self, h: _Held, flow: Tensor, bad: Tensor
+    ) -> tuple[tuple[Tensor, Tensor, Tensor], Tensor]:
+        """The picture as the neighbours have it, and the bad blocks judged again against
+        neighbours whose own bad blocks are known by now and filled in."""
+        srcs = [self._source(h.n + d, f, abs(d)) for d, f in zip(h.offsets, flow, strict=True)]
+        y, u, v, wy, wu, wv, good = self._blend(srcs)
+        gc = ops.area_half(good)
+        tidy = (y + (wy - y) * good, u + (wu - u) * gc, v + (wv - v) * gc)
+        idx = [min(i, len(srcs) - 1) for i in range(len(self.WINDOW))]
+        seen = torch.ones_like(good)[idx]
+        x = self.b.measure(h.raw.y, h.raw.u, h.raw.v, *(w[idx] for w in tidy), seen)
+        return (y, u, v), bad | self._mark(torch.sigmoid(self.net(x[None]))[0])
+
+    def _source(self, n: int, flow: Tensor, far: int) -> tuple[Frame, Tensor, Tensor, float]:
+        """Frame ``n`` to rebuild from: finished if it is, else as recorded."""
+        if n in self.done:
+            f, bad = self.done[n]
+            return f, bad, flow, 1.0 / far
+        o = self.held[n]
+        bad = torch.zeros_like(self.b.share, dtype=torch.bool) if o.bad is None else o.bad
+        return o.raw, bad, flow, 1.0 / far
+
+    def _overlay(self, h: _Held, est: Tensor) -> Tensor | None:
+        """Pixels that show the same in the frames before and after without following the
+        motion, unlike the rebuilt picture ``est``: OSD, drawn by the goggles over the damage
+        and so never damaged itself."""
+        a, b = self.done.get(h.n - 1), self.held.get(h.n + 1)
+        if a is None or b is None:
+            return None
+        c = h.raw
+        near = torch.maximum((c.y - a[0].y).abs(), (c.y - b.raw.y).abs())
+        off = torch.stack([c.u - a[0].u, c.u - b.raw.u, c.v - a[0].v, c.v - b.raw.v]).abs()
+        same = F.interpolate((off.amax(0) < self.cfg.overlay)[None, None].float(), scale_factor=2)
+        far = (c.y - est).abs() > self.cfg.overlay
+        return ((near < self.cfg.overlay) & far).float() * same[0, 0] * self.osd_near
+
+    def _bridge(self, h: _Held) -> list[tuple[Frame, Tensor, Tensor, float]]:
+        """Sources for a lost frame: the last finished frame and the next good one, with the
+        motion between those two spread evenly over the gap."""
+        t, a, b = h.n, h.n - 1, self._after(h.n)
+        zero = torch.zeros_like(self.grid)
+        before = self.done.get(a)
+        after = None if b is None else self.held[b]
+        if before is None and after is None:
+            return []
+        if after is None or after.bad is None:
+            return [] if before is None else [(*before, zero, 1.0)]
+        if before is None:
+            return [(after.raw, after.bad, zero, 1.0)]
+        old = before[0]
+        whole = after.raw
+        if after.share > 0:
+            whole = self._paste(whole, after.bad, old.y, old.u, old.v)
+        fwd = self.flow(old, [whole])[0]
+        back = self.flow(whole, [old])[0]
+        k = 1.0 / ((b or t + 1) - a)
+        to_before = -(1 - k) * k * fwd + k * k * back
+        to_after = (1 - k) ** 2 * fwd - k * (1 - k) * back
+        # The finished frame counts as whole here: a lost one has nothing better.
+        fine = torch.zeros_like(after.bad)
+        return [(old, fine, to_before, 1.0 - k), (after.raw, after.bad, to_after, k)]
+
+    def _fill_flow(self, flow: Tensor, bad: Tensor) -> Tensor:
+        """The motion under bad blocks, from the good ones around them."""
+        good = 1.0 - ops.dilate3(bad.float())
+        small = torch.stack([torch.stack([self.b.mean(c) for c in f]) for f in flow])
+        need = good < 0.5
+        mean = (small * good).sum((-2, -1), keepdim=True) / good.sum().clamp_min(1e-6)
+        out = torch.where(need, mean, small)
+        for sigma in (1.0, 3.0, 8.0):
+            den = ops.gaussian(good, sigma)
+            est = ops.gaussian((small * good).flatten(0, 1), sigma).view_as(small)
+            use = need & (den > 0.02)
+            out = torch.where(use, est / den.clamp_min(1e-6), out)
+            need = need & ~use
+        full = F.interpolate(out, size=flow.shape[-2:], mode="bilinear", align_corners=False)
+        return torch.where(self.b.paint(good) > 0.5, flow, full)
+
+    def _warp(self, flow: Tensor, frames: list[Frame]) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+        s, (h, w) = len(frames), (self.b.h, self.b.w)
+        g = _norm(self.grid + flow)
+        gc = _norm(self.grid_c + ops.area_half(flow) * 0.5)
+
+        def take(p: list[Tensor], at: Tensor, mode: str) -> Tensor:
+            return F.grid_sample(
+                torch.stack(p)[:, None], at, mode=mode, padding_mode="border", align_corners=True
+            )[:, 0]
+
+        seen = F.grid_sample(
+            self.b.keep.expand(s, 1, h, w), g, padding_mode="zeros", align_corners=True
+        )[:, 0]
+        return (
+            take([f.y for f in frames], g, "bicubic"),
+            take([f.u for f in frames], gc, "bilinear"),
+            take([f.v for f in frames], gc, "bilinear"),
+            seen.clamp(0.0, 1.0),
+        )
+
+    @staticmethod
+    def _middle(x: Tensor) -> Tensor:
+        s = x.sort(0).values
+        return s[1:-1].mean(0) if len(s) > 2 else s.mean(0)
+
+    def _blend(self, srcs: list[tuple[Frame, Tensor, Tensor, float]]) -> tuple[Tensor, ...]:
+        """The sources' good blocks, warped and averaged; one that disagrees with the rest
+        counts less, and a finished frame's rebuilt blocks count only where no recorded one
+        is good. Returns the planes, the warped sources and where each is good."""
+        flow = torch.stack([f for _, _, f, _ in srcs])
+        wy, wu, wv, seen = self._warp(flow, [f for f, _, _, _ in srcs])
+        bad = F.grid_sample(
+            torch.stack([self._soft(b) for _, b, _, _ in srcs])[:, None],
+            _norm(self.grid + flow),
+            padding_mode="border",
+            align_corners=True,
+        )[:, 0]
+        good = seen * (bad < 0.02)
+        k = torch.tensor([x for _, _, _, x in srcs], device=wy.device)[:, None, None]
+        # Finished frames hold no bad blocks, so they may stand in anywhere, if need be.
+        done = [any(f is d for d, _ in self.done.values()) for f, _, _, _ in srcs]
+        safe = torch.tensor(done, device=wy.device, dtype=torch.float32)[:, None, None]
+        w = torch.maximum(good, self.cfg.second_hand * safe * seen) * k
+        blur = ops.gaussian(wy, 1.2)
+        mean = (w * blur).sum(0) / w.sum(0).clamp_min(1e-6)
+        w = w / (1.0 + ((blur - mean).abs() / self.cfg.match_sigma) ** 2)
+        w = w + 1e-5 * k * (safe + 1e-3)
+        wc = ops.area_half(w)
+        return (
+            (w * wy).sum(0) / w.sum(0),
+            (wc * wu).sum(0) / wc.sum(0),
+            (wc * wv).sum(0) / wc.sum(0),
+            wy,
+            wu,
+            wv,
+            good,
+        )
+
+    def _soft(self, bad: Tensor) -> Tensor:
+        """A block map as a picture, reaching just past each block (the recording's own
+        scaling and compression smear a sparkle by a pixel or two)."""
+        return ops.box_mean(ops.dilate(self.b.paint(bad.float()), 2), 3)
+
+    def _paste(
+        self,
+        f: Frame,
+        bad: Tensor,
+        y: Tensor,
+        u: Tensor,
+        v: Tensor,
+        overlay: Tensor | None = None,
+    ) -> Frame:
+        m = self._soft(bad)
+        mc = F.max_pool2d(m[None, None], 2)[0, 0]
+        m = m * (self.b.keep if overlay is None else 1.0 - overlay)
+        # Chroma under OSD strokes: theirs, unless less than half the spot is OSD.
+        mc = mc * (1.0 if overlay is None else (ops.area_half(overlay) < 0.75))
+        return Frame(
+            (f.y + (y - f.y) * m).clamp(0, 255),
+            (f.u + (u - f.u) * mc).clamp(0, 255),
+            (f.v + (v - f.v) * mc).clamp(0, 255),
+        )
+
+
+def _grid(w: int, h: int, device: torch.device) -> Tensor:
+    y, x = torch.meshgrid(
+        torch.arange(h, device=device, dtype=torch.float32),
+        torch.arange(w, device=device, dtype=torch.float32),
+        indexing="ij",
+    )
+    return torch.stack([x, y])
+
+
+def _norm(pos: Tensor) -> Tensor:
+    """(S, 2, h, w) pixel positions -> grid_sample's (S, h, w, 2), align_corners=True."""
+    h, w = pos.shape[-2:]
+    return torch.stack((pos[:, 0] * (2.0 / (w - 1)) - 1.0, pos[:, 1] * (2.0 / (h - 1)) - 1.0), -1)

@@ -45,7 +45,7 @@ from anahd.gpu.upscale import Upscaler, make_upscaler, reduce
 from anahd.look import LookConfig
 from anahd.media import Crop, Encoder, VideoInfo, probe, read_raw
 from anahd.model.infer import LearnedRestorer
-from anahd.origin import judge
+from anahd.origin import frame_rate, judge
 from anahd.picture import OSD_FEATHER, OSD_SHOWN_REACH, PictureConfig, osd_alpha, osd_boxes
 from anahd.pipeline import Measured, Options, Result, _windows, measure
 from anahd.remaster.params import RemasterParams
@@ -1180,6 +1180,7 @@ def enhance(
     params = opts.remaster
     if gcfg.digital is None:
         gcfg = replace(gcfg, digital=judge(info, meas).hdzero)
+    overlay = meas.osd  # before the digital path sets it aside
     if gcfg.digital:
         gcfg = digital.config(gcfg)
         meas, params = digital.without_overlay(meas), digital.params_for(params)
@@ -1199,6 +1200,9 @@ def enhance(
         params,
         meas.osd_regions,
     )
+    sparkles = None
+    if gcfg.digital and params.sparkle_repair:
+        sparkles = digital.sparkle_repair(cleaner, meas.crop, overlay, frame_rate(info))
     stage: Remaster | None = None
     if params.look_on:
         warp = steady_warp(src, info, meas, opts, device) if params.stabilisation > 0 else None
@@ -1275,7 +1279,9 @@ def enhance(
             raws = background(
                 read_raw(src, info, meas.crop, start=opts.start, duration=opts.duration)
             )
-            prepared = (cleaner.prepare(raw) for raw in remember(raws))
+            prepared: Iterator[Prepared] = (cleaner.prepare(raw) for raw in remember(raws))
+            if sparkles is not None:
+                prepared = digital.repaired(prepared, sparkles)
             say("Cleaning")
             for done, (centre, nbs) in enumerate(_windows(prepared, opts.clean.radius), 1):
                 if stage is None:
@@ -1303,6 +1309,12 @@ def enhance(
             f"repaired {st.rows} rows in {st.frames} frames ({st.whole} rebuilt whole, "
             f"{st.left} left alone), colour restored in {st.colour}, "
             f"snow pixels repaired in {st.pixels}"
+        )
+    if sparkles is not None:
+        sp = sparkles.stats
+        notes = (
+            f"HDZero breakup: rebuilt {sp.blocks} blocks in {sp.touched} of {sp.frames} frames "
+            f"({sp.lost} frames lost, at most {sp.longest} in a row)"
         )
     zoom = stage.steady.zoom if stage is not None and stage.steady is not None else 1.0
     steadied = stage.steady.strength if stage is not None and stage.steady is not None else 0.0
