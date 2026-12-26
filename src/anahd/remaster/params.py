@@ -141,7 +141,7 @@ class RemasterParams:
     )  # fmt: skip
     stabilisation: float = _slider(
         "Smoothness (stabilisation)", 0, 0, 100, "Effects",
-        "Takes out small shakes; flips, rolls and fast turns are never slowed down",
+        "Takes out wobble (jello) and small shakes; flips, rolls and fast turns are kept",
     )  # fmt: skip
     sharpen: float = _slider(
         "Sharpening", 0, 0, 100, "Effects", "Extra edge crispness on top of the clean-up",

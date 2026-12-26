@@ -89,7 +89,8 @@ desktop shortcut.
 - **Colour**: the C03 lens colour fix, warmth, tint, saturation, contrast, black level and
   the purple-shadow fix.
 - **Look**: a film-style grade with vignette and glow, on by default, with its strength.
-- **Effects**, off unless you pick them: stabilisation (0 = off), sharpening, SuperView
+- **Effects**, off unless you pick them: smoothness, which takes out wobble
+  (jello) and small shakes (0 = off), sharpening, SuperView
   (4:3 stretched to 16:9) and motion blur. Each shows what it costs in speed.
 - **Advanced / Experimental**, folded: redraw the OSD crisply from your Betaflight font
   (.mcm), off by default. It can draw wrong characters; "Also redraw moving numbers" is
@@ -243,6 +244,8 @@ on the GPU:
    neighbours, so readouts don't smear or ghost.
 5. **Remaster.** The colour fixes and the look, then the effects you chose
    (stabilisation, sharpening, SuperView, motion blur, the OSD redraw), then x264.
+   Stabilisation moves each row of the picture by itself: the camera reads a picture line
+   by line, so vibration bends it, and one shift per frame cannot straighten that.
 
 **Where the network's look comes from.** SeedVR2 7B (a diffusion video restorer,
 Apache-2.0) makes analog footage look much better but runs at about 0.3 fps and redraws

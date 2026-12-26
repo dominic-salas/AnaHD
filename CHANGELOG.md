@@ -31,6 +31,11 @@
   present choice ticked, and Reset and the estimated speed stay in sight while the settings
   scroll. The TensorRT offer waits until there are clips.
 - **Updating removes the old version's libraries.** Earlier installers left some behind.
+- **Smoothness takes out wobble (jello).** Vibration bends a picture that the camera reads
+  line by line, and the old setting moved whole frames, so it could not straighten that. It
+  also mistook the vibration for a trick and mostly switched itself off. Now each row is
+  moved onto its own smooth path. Rolls, flips and fast turns are still left alone, the
+  picture is no longer zoomed, and the OSD no longer shows a faint second copy.
 
 ## 0.2.2 (2026-12-25)
 
