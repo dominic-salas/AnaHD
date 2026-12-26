@@ -165,7 +165,8 @@ class SparkleNet(nn.Module):
 
 
 def load_net(device: torch.device) -> SparkleNet:
-    """The trained detector (made by ``tools/sparkle_train.py``), shipped with the program."""
+    """The trained detector, shipped with the program. It learned from good stretches of 14
+    HDZero recordings with real noise blocks, cut out of a lost frame, put into them."""
     net = SparkleNet()
     net.load_state_dict(torch.load(WEIGHTS, map_location="cpu", weights_only=True))
     return net.to(device).eval()
@@ -463,12 +464,12 @@ class SparkleRepair:
         whole = self._look(after.n)
         if after.share > 0 and after.tidy is None:
             whole = self._paste(whole, after.bad, old.y, old.u, old.v)
-        fwd = self.flow(old, [whole])[0]
-        back = self.flow(whole, [old])[0]
+        # Where the later frame is damaged the motion found is a guess: go by what is around.
+        fwd = self._steady(self.flow(old, [whole]), after.bad)[0]
+        back = self._steady(self.flow(whole, [old]), after.bad)[0]
         k = 1.0 / ((b or t + 1) - a)
         to_before = -(1 - k) * k * fwd + k * k * back
         to_after = (1 - k) ** 2 * fwd - k * (1 - k) * back
-        to_before, to_after = self._even(torch.stack((to_before, to_after)))
         # The finished frame counts as whole here: a lost one has nothing better.
         fine = torch.zeros_like(after.bad)
         return [(old, fine, to_before, 1.0 - k), (after.raw, after.bad, to_after, k)]
@@ -481,6 +482,20 @@ class SparkleRepair:
         near = F.unfold(F.pad(small, (1, 1, 1, 1), mode="replicate"), 3)
         small = near.view(s, 2, 9, h // 8, w // 8).median(2).values
         return F.interpolate(small, size=(h, w), mode="bilinear", align_corners=False)
+
+    def _steady(self, flow: Tensor, bad: Tensor) -> Tensor:
+        """The motion of a whole picture, smooth and led by its good blocks: a camera's
+        motion is, and a picture carried over a gap must not come out torn."""
+        good = 1.0 - bad.float()
+        small = torch.stack([torch.stack([self.b.mean(c) for c in f]) for f in self._even(flow)])
+        out = (small * good).sum((-2, -1), keepdim=True) / good.sum().clamp_min(1e-6)
+        out = out.expand_as(small)
+        for sigma in (12.0, 5.0, 2.0):  # the nearest good blocks have the last word
+            den = ops.gaussian(good, sigma)
+            est = ops.gaussian((small * good).flatten(0, 1), sigma).view_as(small)
+            sure = (den / 0.3).clamp(max=1.0)
+            out = out + (est / den.clamp_min(1e-6) - out) * sure
+        return F.interpolate(out, size=flow.shape[-2:], mode="bilinear", align_corners=False)
 
     def _fill_flow(self, flow: Tensor, bad: Tensor) -> Tensor:
         """The motion under bad blocks, from the good ones around them."""
