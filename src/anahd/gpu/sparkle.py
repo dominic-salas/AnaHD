@@ -185,7 +185,7 @@ def load_net(device: torch.device) -> SparkleNet:
 class SparkleConfig:
     bad: float = 0.25  # a block at least this likely to be bad is rebuilt
     near: float = 0.08  # ... and this likely next to one (damage comes in runs)
-    certain: float = 0.8  # in an all but clean frame, what it takes to rebuild a block ...
+    certain: float = 0.8  # in an all but clean stretch, what it takes to rebuild a block ...
     cleared: float = 0.05  # ... and what a second look must still see in it
     wary: float = 0.4  # both limits times this in a badly damaged frame, where a missed
     #   block is the greater harm; reached at the share of bad blocks below
@@ -492,14 +492,16 @@ class SparkleRepair:
 
     def _rebuild_little(self, h: _Held, bad: Tensor) -> tuple[Planes, Tensor]:
         """An all but clean frame: what it should show, and its bad blocks. On fine edges in
-        a shaking picture either look alone doubts good blocks too, so here a block has to be
-        close to certain, or doubted and next to one that is, and not cleared by the second
-        look."""
+        a shaking picture either look alone doubts good blocks too, so here a block must not
+        be cleared by the second look and, unless there was damage just before or after, be
+        close to certain, or doubted and next to one that is."""
         est, found, again = self._estimate(h, self._fill_flow(h.flow, bad), wary=False)
         if h.chance is None:
             return est, bad
         held = (again > self.cfg.cleared) | self.rim_blocks
-        sure = ops.dilate3((held & (h.chance > self.cfg.certain)).float()) > 0
+        rough = any(o.share > self.cfg.again for o in self.held.values())
+        limit = self.cfg.bad if rough else self.cfg.certain
+        sure = ops.dilate3((held & (h.chance > limit)).float()) > 0
         known = self.b.share > 0.2  # the others are all but covered by OSD
         doubted = bad & (~known | (held & (h.chance > self.cfg.bad)))
         return est, ((doubted | found) & sure) | h.echo

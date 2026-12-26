@@ -193,6 +193,9 @@ def test_a_mere_doubt_in_a_clean_frame_changes_nothing(monkeypatch: pytest.Monke
     h.chance, h.flow = first, torch.zeros(4, 2, H, W)
     _, bad = repair._rebuild_little(h, first > 0.25)
     assert bad.nonzero().tolist() == [[4, 9], [4, 10]]
+    repair.held[max(repair.held)].share = 0.2  # with damage close by a doubt is enough
+    _, bad = repair._rebuild_little(h, first > 0.25)
+    assert bad.nonzero().tolist() == [[4, 4], [4, 9], [4, 10]]
 
 
 def test_where_text_flashes_the_picture_is_not_smeared() -> None:
