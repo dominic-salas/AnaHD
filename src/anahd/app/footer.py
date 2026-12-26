@@ -9,6 +9,7 @@ from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QPushButton, QSizePolicy, QVBoxLayout
 
 from anahd.app.elide import ElidedLabel
+from anahd.app.look import Arrow
 
 
 class Choice(QPushButton):
@@ -25,8 +26,7 @@ class Choice(QPushButton):
         title.setProperty("role", "caption")
         self._value = ElidedLabel(mode=Qt.TextElideMode.ElideMiddle)
         self._value.setProperty("role", "value")
-        arrow = QLabel("▾")
-        arrow.setProperty("role", "caption")
+        arrow = Arrow()
         line = QHBoxLayout()
         line.setSpacing(6)
         line.addWidget(self._value, 1)

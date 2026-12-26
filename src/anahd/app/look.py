@@ -5,8 +5,15 @@ Red is the HD half: what AnaHD makes of a recording."""
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QIcon, QPainter, QPaintEvent, QPen, QPixmap
-from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QStyle, QStyleOptionButton, QWidget
+from PySide6.QtGui import QColor, QIcon, QPainter, QPaintEvent, QPalette, QPen, QPixmap
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QHBoxLayout,
+    QStyle,
+    QStyleOptionButton,
+    QWidget,
+)
 
 from anahd.app.theme import DARK
 
@@ -150,6 +157,24 @@ class CheckBox(QCheckBox):
         painter = QPainter(self)
         painter.setPen(QPen(self.palette().mid().color(), 1))
         painter.drawRect(box.adjusted(0, 0, -1, -1))
+        painter.end()
+
+
+class Arrow(QWidget):
+    """The small triangle of a button that opens a menu. Drawn, because the font's own is a
+    few lopsided pixels at 100% scaling."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setFixedSize(9, 9)
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        role = QPalette.ColorRole.PlaceholderText if self.isEnabled() else QPalette.ColorRole.Mid
+        painter.setBrush(QApplication.palette().color(role))
+        painter.drawPolygon([QPointF(0.5, 2.5), QPointF(8.5, 2.5), QPointF(4.5, 7)])
         painter.end()
 
 

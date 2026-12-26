@@ -259,6 +259,7 @@ def stylesheet(p: Palette, fonts: Fonts) -> str:
     QMenu {{ background: {p.surface}; border: 1px solid {p.border_strong}; padding: 4px;
         border-radius: {PANEL}px; }}
     QMenu::item {{ padding: 8px 24px 8px 12px; border-radius: {CONTROL}px; color: {p.text}; }}
+    QMenu::item:disabled {{ color: {p.field}; }}
     QMenu::item:selected {{ background: {p.surface_2}; }}
     QMenu::separator {{ height: 1px; background: {p.border}; margin: 4px 8px; }}
 

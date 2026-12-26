@@ -31,6 +31,7 @@ from PySide6.QtCore import (
     QItemSelectionModel,
     QLocale,
     QObject,
+    QRect,
     QSettings,
     Qt,
     QTime,
@@ -109,6 +110,7 @@ VIDEO = {".mp4", ".ts", ".mov", ".avi", ".mkv", ".m2ts", ".mts"}
 VIDEO_NAMES = ".mp4 .ts .mov .avi .mkv .m2ts .mts"  # in the order people meet them
 SD_CARD_DEPTH = 2  # DCIM\\100MEDIA: how far below a dropped folder recordings are looked for
 SAMPLE = Path(__file__).parent / "sample"  # one frame of a real flight, before and after
+SAMPLE_PART = QRect(8, 12, 944, 708)  # of 960x720: without the recording's own dark edge
 
 DROP_PAGE, CLIPS_PAGE, RESULTS_PAGE = 0, 1, 2
 WAITING, QUEUED, CLEANING, DONE, FAILED = "waiting", "queued", "cleaning", "done", "failed"
@@ -442,9 +444,8 @@ class MainWindow(QMainWindow):
         self._sample.setMinimumSize(320, 160)
         self._sample.backdrop = False
         self._sample.split = 0.4  # beside the OSD's word in the middle, not on it
-        self._sample.show_pair(
-            QPixmap(str(SAMPLE / "before.jpg")), QPixmap(str(SAMPLE / "after.jpg"))
-        )
+        before, after = (QPixmap(str(SAMPLE / f"{name}.jpg")) for name in ("before", "after"))
+        self._sample.show_pair(before.copy(SAMPLE_PART), after.copy(SAMPLE_PART))
         start = QHBoxLayout(self._drop_zone)
         start.setContentsMargins(64, 32, 64, 32)
         start.setSpacing(64)
@@ -1663,6 +1664,7 @@ class MainWindow(QMainWindow):
             self._tray.setToolTip("AnaHD")
             self._taskbar.clear()
             self._live_row.setVisible(False)  # nothing is being cleaned
+        self._dot.setVisible(bool(self._clips))  # with no status beside it, it says nothing
         self._update_heading()
         self._list.viewport().update()
 
