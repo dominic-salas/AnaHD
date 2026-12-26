@@ -42,6 +42,8 @@ MinVersion=10.0
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 WizardStyle=modern
+; Setup ends by telling Windows to read its icons again (see CurStepChanged below as well).
+ChangesAssociations=yes
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut (drop recordings on it)"; GroupDescription: "Shortcuts:"
@@ -60,12 +62,36 @@ Name: "{group}\Uninstall AnaHD"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\AnaHD"; Filename: "{app}\AnaHD.exe"; Comment: "Clean HD video from analog FPV recordings"; Tasks: desktopicon
 
 [Run]
-; After an update Windows keeps showing the icon it remembers from the old AnaHD.exe, on the
-; taskbar too. This makes it read the icons again.
-Filename: "{sys}\ie4uinit.exe"; Parameters: "-show"; Flags: runhidden skipifdoesntexist
 Filename: "{app}\AnaHD.exe"; Description: "Start AnaHD"; Flags: nowait postinstall skipifsilent
 
 [Code]
+// After an update Windows went on showing the icon it remembered from the old AnaHD.exe, on
+// the taskbar too ("ie4uinit -show" did not change that). So setup says which files changed.
+const
+  SHCNE_UPDATEITEM = $2000;
+  SHCNF_PATHW_FLUSH = $1005;
+
+procedure SHChangeNotify(Event: Integer; Flags: Cardinal; Item1: String; Item2: Cardinal);
+  external 'SHChangeNotify@shell32.dll stdcall setuponly';
+
+procedure TellWindowsItChanged(Path: String);
+begin
+  Path := ExpandConstant(Path);
+  if FileExists(Path) then
+    SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW_FLUSH, Path, 0);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+  begin
+    TellWindowsItChanged('{app}\AnaHD.exe');
+    TellWindowsItChanged('{group}\AnaHD.lnk');
+    TellWindowsItChanged('{autodesktop}\AnaHD.lnk');
+    TellWindowsItChanged('{userappdata}\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\AnaHD.lnk');
+  end;
+end;
+
 // AnaHD keeps its model cache in the user's local app-data folder. Offer to remove it;
 // never touch anything else (recordings and cleaned clips stay where they are).
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
