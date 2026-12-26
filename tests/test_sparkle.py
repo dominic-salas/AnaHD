@@ -151,6 +151,16 @@ def test_a_frame_woven_from_two_is_told_from_a_whole_one() -> None:
     assert torn(woven) and not torn(clean[4]) and not torn(clean[3])
 
 
+def test_an_island_in_a_frame_of_noise_is_not_trusted() -> None:
+    _, _, repair = _run(_clean(9))
+    bad = torch.ones(repair.b.ny, repair.b.nx, dtype=torch.bool)
+    bad[8:16, 10:13] = False  # noise that passed for picture, three blocks wide
+    assert repair._grown(bad).all()
+    half = torch.zeros_like(bad)
+    half[:, : repair.b.nx // 2] = True
+    assert not repair._grown(half)[:, repair.b.nx // 2 + 2 :].any()
+
+
 def test_where_text_flashes_the_picture_is_not_smeared() -> None:
     """The mask covers wherever OSD is ever drawn; while none is, the scene is lent there."""
     frames = _clean(9)

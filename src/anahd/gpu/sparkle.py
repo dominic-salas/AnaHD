@@ -191,6 +191,7 @@ class SparkleConfig:
     again: float = 0.03  # share of bad blocks from which motion is followed a second time
     lost: float = 0.45  # share from which the frame's own motion is not trusted at all
     amidst: float = 0.4  # ... and in it, of the blocks around one from which it is bad too
+    swamped: float = 0.75  # share from which nothing in a frame is trusted
     torn: float = 1.6  # so many times the line to line jumps it should have: woven lines
     around: int = 6  # how far to either side a badly damaged frame looks for its sources
     reach: int = 45  # how far ahead a good frame is looked for when frames are lost
@@ -500,7 +501,10 @@ class SparkleRepair:
         return est, False
 
     def _grown(self, bad: Tensor) -> Tensor:
-        """What looks fine in the midst of the damage is not to be trusted either."""
+        """What looks fine in the midst of the damage is not to be trusted either: noise that
+        slips through here is carried on into the frames bridged from this one."""
+        if float(bad.float().mean()) >= self.cfg.swamped:
+            return torch.ones_like(bad)
         for _ in range(4):
             bad = bad | (ops.box_mean(bad.float(), 5) > self.cfg.amidst)
         return bad
