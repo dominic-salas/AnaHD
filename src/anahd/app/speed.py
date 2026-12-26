@@ -35,7 +35,9 @@ EFFECT_MS = {  # what each effect adds to the defaults
     "osd_redraw": {True: 3.2, False: 3.2},  # engine measurement
 }
 START_S = 9.0  # measuring the clip, loading models, the first frames
-STEADY_PASS_MS = 2.0  # stabilisation's pass over the recording, per frame of the clip
+# Stabilisation's pass over the recording, per frame of the clip: 13 ms on four cloud cores
+# (2026-12-26), not yet timed on the PC the other numbers come from, so a cautious figure.
+STEADY_PASS_MS = 13.0
 
 
 def _on(params: RemasterParams) -> dict[str, bool]:

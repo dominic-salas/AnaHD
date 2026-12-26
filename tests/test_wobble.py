@@ -1,0 +1,172 @@
+"""The wobble fix: bent and shaking rows are straightened, tricks and the OSD are left alone."""
+
+from __future__ import annotations
+
+import cv2
+import numpy as np
+import pytest
+
+from anahd.steady import _smooth
+from anahd.wobble import (
+    KNOTS,
+    RowSteps,
+    WobbleConfig,
+    knot_heights,
+    loose_picture,
+    measure,
+    plan,
+)
+
+W, H = 480, 360
+
+
+def _scene(seed: int = 3) -> np.ndarray:
+    rng = np.random.default_rng(seed)
+    scene = np.full((H + 80, W + 80), 110, np.uint8)
+    for _ in range(420):
+        x, y = int(rng.integers(0, W + 80)), int(rng.integers(0, H + 80))
+        size = (int(rng.integers(6, 26)), int(rng.integers(6, 26)))
+        cv2.rectangle(scene, (x, y), (x + size[0], y + size[1]), int(rng.integers(20, 235)), -1)
+    return np.asarray(cv2.GaussianBlur(scene, (0, 0), 1.0), dtype=np.uint8)
+
+
+def _shake(i: int, rows: np.ndarray) -> np.ndarray:
+    """Sideways place of each row in frame ``i``: a 110 Hz vibration seen by a camera that
+    reads its lines one after the other over a 60th of a second."""
+    return np.asarray(3.0 * np.sin(2 * np.pi * 110.0 * (i + rows / H) / 60.0), dtype=np.float64)
+
+
+def _frame(scene: np.ndarray, i: int, pan: float = 1.5) -> np.ndarray:
+    ys, xs = np.mgrid[0:H, 0:W].astype(np.float32)
+    dx = _shake(i, np.arange(H)).astype(np.float32)[:, None]
+    x = xs + 40 - dx + pan * (i - 20)
+    out = cv2.remap(scene, x, ys + 40, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+    return np.asarray(out, dtype=np.uint8)
+
+
+def test_vibration_that_bends_the_picture_is_measured_and_taken_out() -> None:
+    n = 40
+    scene = _scene()
+    steps = measure((_frame(scene, i) for i in range(n)), np.zeros((H, W), bool), scale=1.0)
+    p = plan(steps, W)
+    knots = knot_heights(H)
+    shaking = np.array([_shake(i, knots) for i in range(n)])
+    inner, rows = slice(10, -10), slice(2, -2)  # full windows, away from the picture's ends
+    # What is left over a slow drift, before and after, as a viewer sees it.
+    fast = shaking - np.stack([_smooth(c, 2.0) for c in shaking.T], axis=1)
+    before = float(np.std(fast[inner, rows]))
+    after = float(np.std((fast + p.move[..., 0])[inner, rows]))
+    assert p.strength[inner].min() == 1.0
+    assert after < 0.35 * before, f"{before:.2f} px of wobble became {after:.2f} px"
+
+
+def _roll(rate: float, n: int = 120) -> RowSteps:
+    """A roll that takes 8 frames to reach ``rate`` degrees per second and holds it."""
+    v = np.zeros(n)
+    v[40:48], v[48:68], v[68:76] = np.linspace(0, 1, 8), 1.0, np.linspace(1, 0, 8)
+    move = np.zeros((n, KNOTS, 3))
+    move[:, :, 2] = (np.radians(v * rate / 60) * W / 2)[:, None]
+    return RowSteps(move, np.arange(n) > 0)
+
+
+@pytest.mark.parametrize("rate", [120.0, 180.0, 300.0, 720.0])
+def test_rolls_and_flips_are_not_damped(rate: float) -> None:
+    p = plan(_roll(rate), W)
+    off = np.degrees(np.abs(p.move[..., 2]) / (W / 2))
+    assert off.max() <= 0.5  # degrees, anywhere: the same limit the finished video is held to
+    if rate >= 180:
+        assert np.all(p.move[50:66] == 0.0)  # nothing at all once the trick is under way
+
+
+def test_shaking_does_not_pass_for_a_trick() -> None:
+    n = 80
+    move = np.zeros((n, KNOTS, 3))
+    move[:, :, 2] = (np.radians(2.0) * W / 2) * (-1.0) ** np.arange(n)[:, None]  # +-2 deg/frame
+    p = plan(RowSteps(move, np.arange(n) > 0), W)
+    assert p.strength[10:-10].min() == 1.0
+
+
+def test_unmeasured_frames_and_far_shifts_are_held_back() -> None:
+    n = 60
+    move = np.zeros((n, KNOTS, 3))
+    move[:, :, 0] = 40.0 * (-1.0) ** np.arange(n)[:, None]
+    ok = np.arange(n) != 30
+    p = plan(RowSteps(move, ok), W)
+    assert np.all(p.move[30] == 0.0)
+    assert np.abs(p.move).max() <= WobbleConfig().max_shift * W + 1e-9
+
+
+def test_nothing_to_measure_gives_no_correction() -> None:
+    grey = np.full((H, W), 90, np.uint8)
+    steps = measure([grey] * 5, np.zeros((H, W), bool))
+    assert not steps.ok.any()
+    assert np.all(plan(steps, W).move == 0.0)
+    assert plan(measure([], np.zeros((H, W), bool)), W).move.shape == (0, KNOTS, 3)
+
+
+def test_the_border_and_the_quads_own_parts_are_held() -> None:
+    samples = []
+    for i in range(30):
+        y = _scene(i)[:H, :W].copy()
+        light = 200 - 3 * i  # the guard changes with the light, its outline does not move
+        cv2.ellipse(y, (90, H + 10), (130, 70), 0, 0, 360, light, -1)
+        samples.append(y)
+    free = loose_picture(samples, np.zeros((H, W), bool))
+    assert free[0].max() == free[-1].max() == free[:, 0].max() == free[:, -1].max() == 0.0
+    assert free[H + 10 - 70, 90] < 0.2  # the top of the guard's outline
+    assert free[60:200, 60:-60].min() > 0.95  # the scene is free to move
+
+
+def test_the_osd_stays_and_is_not_drawn_twice() -> None:
+    torch = pytest.importorskip("torch")
+    from anahd.remaster.stage import RowWarp
+    from anahd.wobble import RowPlan
+
+    osd = torch.zeros(H, W)
+    osd[150:170, 200:206] = 1.0
+    rgb = torch.full((3, H, W), 0.3)
+    rgb[:, osd > 0] = 1.0
+    move = np.zeros((1, KNOTS, 3))
+    move[..., 0] = 10.0
+    warp = RowWarp.from_plan(
+        RowPlan(move, np.ones(1)), np.ones((H, W), np.float32), 1.0, (W, H), (W, H),
+        torch.device("cpu"),
+    )  # fmt: skip
+    out = warp.warp(rgb, osd, 0)
+    assert torch.equal(out[:, osd > 0], rgb[:, osd > 0])
+    assert float((out[:, osd == 0] - 0.3).abs().max()) < 0.02
+
+
+def test_rows_move_by_their_own_shift() -> None:
+    torch = pytest.importorskip("torch")
+    from anahd.remaster.stage import RowWarp
+
+    n = 30
+    scene = _scene()
+    frames = [_frame(scene, i) for i in range(n)]
+    p = plan(measure(frames, np.zeros((H, W), bool), scale=1.0), W)
+    free = np.ones((H, W), np.float32)
+    warp = RowWarp.from_plan(p, free, 1.0, (W, H), (W, H), torch.device("cpu"))
+    i, none = 15, torch.zeros(H, W)
+    grey = torch.from_numpy(frames[i]).float()[None].expand(3, -1, -1) / 255
+    got = warp.warp(grey, none, i)[0].numpy() * 255
+    ys, xs = np.mgrid[0:H, 0:W].astype(np.float32)
+    straight = cv2.remap(scene, xs + 40 + 1.5 * (i - 20), ys + 40, cv2.INTER_LINEAR)
+    part = (slice(40, -40), slice(40, -40))
+    assert (
+        np.abs(got - straight)[part].mean()
+        < 0.5 * np.abs(frames[i] - straight.astype(float))[part].mean()
+    )
+
+
+def test_a_filmed_roll_and_flip_keep_their_angle() -> None:
+    """From pictures to corrections: a 180 deg/s roll, then a 720 deg/s flip."""
+    import synthetic as syn
+
+    size = (640, 480)
+    frames = [
+        cv2.cvtColor(cv2.resize(syn.roll_truth(i), size), cv2.COLOR_BGR2GRAY) for i in range(100)
+    ]
+    p = plan(measure(frames, np.zeros((size[1], size[0]), bool)), size[0])
+    turned = np.degrees(np.abs(p.move[..., 2]) / (size[0] / 2))
+    assert turned.max() <= 0.5, f"{turned.max():.2f} degrees"
