@@ -132,3 +132,55 @@ def test_osd_drawn_over_the_damage_is_kept() -> None:
     _, out, _ = _run(frames, osd)
     for i in range(2, 7):
         assert np.abs(out[i].y.numpy()[osd] - 250.0).mean() < 2, i
+
+
+def test_a_frame_woven_from_two_is_told_from_a_whole_one() -> None:
+    """Seen in a recording: every other half block line from an older frame."""
+    clean = _clean(5)
+    woven = clean[4].copy()
+    lines = np.arange(H) // 4 % 2 == 1
+    woven[lines] = np.roll(clean[0], 14, axis=1)[lines]
+    _, _, repair = _run(clean)
+    grey = torch.full((H // 2, W // 2), 128.0)
+    none = torch.zeros(repair.b.ny, repair.b.nx, dtype=torch.bool)
+
+    def torn(y: np.ndarray) -> bool:
+        whole = torch.from_numpy(clean[4]), grey, grey
+        return repair._torn(sp.Frame(torch.from_numpy(y), grey, grey), whole, none)
+
+    assert torn(woven) and not torn(clean[4]) and not torn(clean[3])
+
+
+def test_where_text_flashes_the_picture_is_not_smeared() -> None:
+    """The mask covers wherever OSD is ever drawn; while none is, the scene is lent there."""
+    frames = _clean(9)
+    truth = [f.copy() for f in frames]
+    masks = [_sparkle(f, 0.1, i) for i, f in enumerate(frames)]
+    osd = np.zeros((H, W), bool)
+    for x in range(60, 200, 12):
+        osd[96:120, x : x + 5] = True
+    _, out, _ = _run(frames, osd)
+    for i in range(2, 7):
+        hit = masks[i] & osd
+        assert np.abs(out[i].y.numpy() - truth[i])[hit].mean() < 8, i
+
+
+def test_the_ground_between_osd_strokes_is_not_masked() -> None:
+    pytest.importorskip("cv2")
+    from types import SimpleNamespace
+
+    from anahd.gpu.digital import strokes
+
+    rng = np.random.default_rng(3)
+    samples = [rng.integers(60, 180, (H, W)).astype(np.uint8) for _ in range(20)]
+    for s in samples:
+        s[96:124, 56:144] = 20
+        for x in (60, 90, 120):
+            s[100:120, x : x + 4] = 250
+    wide = np.zeros((H, W), bool)
+    wide[90:130, 50:150] = True  # as the OSD finder draws it: strokes and ground
+    got = strokes(SimpleNamespace(osd=wide, samples=samples))  # type: ignore[arg-type]
+    assert got[100:120, 60:64].all() and got[100:120, 120:124].all()
+    assert not got[104:116, 72:84].any()  # between two strokes
+    none = strokes(SimpleNamespace(osd=np.zeros((H, W), bool), samples=samples))  # type: ignore[arg-type]
+    assert not none.any()

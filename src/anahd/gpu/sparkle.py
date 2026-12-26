@@ -191,6 +191,7 @@ class SparkleConfig:
     again: float = 0.03  # share of bad blocks from which motion is followed a second time
     lost: float = 0.45  # share from which the frame's own motion is not trusted at all
     amidst: float = 0.4  # ... and in it, of the blocks around one from which it is bad too
+    torn: float = 1.6  # so many times the line to line jumps it should have: woven lines
     around: int = 6  # how far to either side a badly damaged frame looks for its sources
     reach: int = 45  # how far ahead a good frame is looked for when frames are lost
     still: float = 0.08  # px: a neighbour with less motion than this may be a repeat
@@ -488,9 +489,33 @@ class SparkleRepair:
             if h.share >= self.cfg.lost and not last:
                 h.bad, h.share = first | h.bad, max(h.share, float(first.float().mean()))
                 # What looks fine in the midst of the damage is not to be trusted either.
-                h.bad = h.bad | (ops.box_mean(h.bad.float(), 5) > self.cfg.amidst)
+                for _ in range(4):
+                    h.bad = h.bad | (ops.box_mean(h.bad.float(), 5) > self.cfg.amidst)
+                if self._torn(h.raw, whole, h.bad):
+                    h.bad = torch.ones_like(h.bad)
                 return whole, True
+        if self._torn(h.raw, whole, h.bad):
+            h.bad, h.share = torch.ones_like(h.bad), 1.0
+            return whole, True
         return est, False
+
+    def _torn(self, f: Frame, whole: Planes, bad: Tensor) -> bool:
+        """Whether what is left of a frame is no picture either: now and then the goggles
+        weave lines of two frames together. Then it jumps up and down every half block, all
+        over, where the frames before and after do not."""
+        k = round(self.b.size / 2)
+
+        def comb(y: Tensor) -> Tensor:
+            s = F.avg_pool2d(y[None, None], (3, 15), 1, (1, 7))[0, 0]
+            d = torch.zeros_like(y)
+            d[k:-k] = (s[k:-k] - (s[2 * k :] + s[: -2 * k]) / 2).abs()
+            return self.b.mean(d * self.b.keep)
+
+        a, b = comb(f.y), comb(whole[0])
+        seen = ~bad & (a + b > 2.0)
+        if int(seen.sum()) < 50:
+            return False
+        return float((a[seen] / b[seen].clamp_min(0.5)).median()) > self.cfg.torn
 
     def _see_rim(self, f: Frame, bad: Tensor) -> None:
         if self.still is None:
@@ -543,9 +568,11 @@ class SparkleRepair:
         near = before + after
         ys = torch.stack([o.raw.y for o in near])
         same = ((ys - h.raw.y).abs() < self.cfg.overlay).float()
-        still = (same[: len(before)].amax(0) * same[len(before) :].amax(0)) * self.osd_near
-        # A stroke is more than a pixel; a chance match in the noise is not.
-        where = (ops.box_mean(still, 3) > 0.4).float() * still
+        still = same[: len(before)].amax(0) * same[len(before) :].amax(0)
+        # A stroke is more than a pixel; a chance match in the noise is not. Outside the mask,
+        # which may have missed an element, it takes more to be believed.
+        near_by = ops.box_mean(still, 3)
+        where = still * torch.where(self.osd_near > 0, near_by > 0.4, near_by > 0.8)
         y = (ys * same).sum(0) / same.sum(0).clamp_min(1.0)
         good = [torch.ones_like(self.b.share) if o.bad is None else ~o.bad for o in near]
         good_c = self.b.paint(torch.stack([g.float() for g in good]))[:, ::2, ::2]
