@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## 0.2.3 (not released yet)
+
 - **AnaHD's logo and name everywhere.** The top bar shows the logo with the dot-matrix name,
   and the installer's pages carry them too. Task Manager and Windows' own prompts now say
   "AnaHD" (and "AnaHD command line") with a publisher and version instead of a file name. The
