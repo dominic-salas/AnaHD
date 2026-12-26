@@ -447,7 +447,7 @@ class MainWindow(QMainWindow):
         self._sample = Wipe()
         self._sample.setMinimumSize(320, 160)
         self._sample.backdrop = False
-        self._sample.split = 0.4  # beside the OSD's word in the middle, not on it
+        self._sample.split = 0.52  # clear of the posts and the OSD's figures
         before, after = (QPixmap(str(SAMPLE / f"{name}.jpg")) for name in ("before", "after"))
         self._sample.show_pair(before.copy(SAMPLE_PART), after.copy(SAMPLE_PART))
         start = QHBoxLayout(self._drop_zone)
