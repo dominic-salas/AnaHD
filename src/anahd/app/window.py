@@ -739,7 +739,7 @@ class MainWindow(QMainWindow):
         menu = QMenu(self)
         for text, act in (
             ("How to use AnaHD", lambda: webbrowser.open(problems.GUIDE_URL)),
-            ("Look for a newer version", lambda: webbrowser.open(problems.RELEASES_URL)),
+            ("Look for a newer version", lambda: webbrowser.open(problems.updates_url())),
             ("Report a problem", self._report),
             ("Copy details for a report", self._copy_details),
             ("Suggest an idea", lambda: webbrowser.open(problems.IDEA_URL)),

@@ -19,13 +19,14 @@ import urllib.parse
 from collections.abc import Iterable
 from pathlib import Path
 
-from anahd import __version__
+from anahd import __version__, bundle
 from anahd.media import NO_WINDOW
 
 REPO = "https://github.com/dominic-salas/AnaHD"
 IDEA_URL = f"{REPO}/issues/new?template=feature_request.yml"
 GUIDE_URL = f"{REPO}#use"
 RELEASES_URL = f"{REPO}/releases/latest"
+STORE_UPDATES_URL = "ms-windows-store://downloadsandupdates"
 DRIVER_URL = "https://www.nvidia.com/en-us/drivers/"
 LOG_LIMIT = 200_000  # bytes; the oldest half goes when it grows past this
 URL_LIMIT = 6000  # characters of a link that browsers and GitHub both take
@@ -72,6 +73,11 @@ def explain(message: str) -> str:
         if re.search(pattern, message, re.IGNORECASE):
             return f"{plain}\n{sentence(message)}"
     return sentence(message)
+
+
+def updates_url() -> str:
+    """Where a newer version comes from: the Store updates its own copy."""
+    return STORE_UPDATES_URL if bundle.from_store() else RELEASES_URL
 
 
 def driver_missing() -> bool:
@@ -173,7 +179,7 @@ def graphics_card() -> str:
 def details(cleaning: str, problem: str = "") -> str:
     """The facts a report needs, as plain text."""
     lines = [
-        f"AnaHD version: {__version__}",
+        f"AnaHD version: {__version__}{' (Microsoft Store)' if bundle.from_store() else ''}",
         f"Windows: {platform.platform()}",
         f"Graphics card: {graphics_card()}",
         f"Cleaning: {cleaning}",

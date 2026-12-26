@@ -20,11 +20,14 @@ from PySide6.QtCore import QEventLoop, QMimeData, QPoint, QPointF, QSettings, Qt
 from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QPixmap
 from PySide6.QtWidgets import QApplication, QWidget
 
+from anahd import bundle
 from anahd.app import problems
 from anahd.app.cliplist import DETAILS, STATUS
 from anahd.app.elide import ElidedLabel
+from anahd.app.trtnotice import TensorRTNotice
 from anahd.app.window import DROP_PAGE, FAILED, MainWindow, videos_in
 from anahd.errors import MediaError
+from anahd.gpu import trt
 from anahd.media import ffmpeg_words, probe
 
 FULL_HD_AT_150 = 1920 / 1.5
@@ -375,3 +378,23 @@ def test_no_card_is_named_when_nvidias_tool_is_missing(monkeypatch: pytest.Monke
 
     monkeypatch.setattr(subprocess, "run", missing)
     assert problems.graphics_card() == "no NVIDIA driver found"
+
+
+def test_the_store_copy_is_updated_by_the_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(problems, "graphics_card", lambda: "RTX 4070 Ti")
+    assert problems.updates_url() == problems.RELEASES_URL
+    assert "Store" not in problems.details("Learned")
+    package = Path("/Program Files/WindowsApps/AnaHD_0.2.3.0_x64__abc")
+    monkeypatch.setattr(bundle, "root", lambda: package)
+    assert problems.updates_url() == problems.STORE_UPDATES_URL
+    assert "(Microsoft Store)" in problems.details("Learned")
+
+
+def test_the_store_copy_offers_no_tensorrt_download(
+    window: MainWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(trt, "available", lambda: False)
+    settings = QSettings(str(tmp_path / "t.ini"), QSettings.Format.IniFormat)
+    assert TensorRTNotice(settings)._missing
+    monkeypatch.setattr(bundle, "from_store", lambda: True)
+    assert not TensorRTNotice(settings)._missing

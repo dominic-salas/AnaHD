@@ -13,6 +13,7 @@ import webbrowser
 from PySide6.QtCore import QSettings, QThread, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QPushButton
 
+from anahd import bundle
 from anahd.app import theme
 from anahd.app.elide import ElidedLabel
 from anahd.app.notice import MARGIN
@@ -65,7 +66,9 @@ class TensorRTNotice(QFrame):
         row.addWidget(self._text, 1)
         for item in (self._get, self._page, self._hide):
             row.addWidget(item)
-        self._missing = not trt.available()
+        # Not in the Store's copy: whether Windows loads downloaded libraries there is untested,
+        # and the gain is small.
+        self._missing = not trt.available() and not bundle.from_store()
         self.setVisible(False)
 
     def offer(self, on: bool) -> None:
