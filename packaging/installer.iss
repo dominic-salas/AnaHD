@@ -21,6 +21,14 @@ OutputDir=..\dist
 OutputBaseFilename=AnaHD-{#AppVersion}-setup
 SetupIconFile=..\build\windows\anahd.ico
 UninstallDisplayIcon={app}\AnaHD.exe
+UninstallDisplayName=AnaHD
+; The logo in the setup's own pages, one picture per screen scaling (100, 150 and 200%).
+WizardSmallImageFile=..\build\windows\wizard-small-100.bmp,..\build\windows\wizard-small-150.bmp,..\build\windows\wizard-small-200.bmp
+WizardImageFile=..\build\windows\wizard-large-100.bmp,..\build\windows\wizard-large-150.bmp,..\build\windows\wizard-large-200.bmp
+VersionInfoVersion={#AppVersion}
+VersionInfoCompany=Dominic Salas
+VersionInfoDescription=AnaHD Setup
+VersionInfoProductName=AnaHD
 ; PyTorch's CUDA libraries are most of the size. Strongest settings: a GitHub release
 ; file must stay under 2 GiB (the folder is ~5 GB).
 Compression=lzma2/ultra64

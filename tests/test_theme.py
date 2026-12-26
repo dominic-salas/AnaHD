@@ -87,6 +87,7 @@ def test_a_card_colours_warnings_and_failures_apart(qapp: QApplication, p: theme
         for role, value in ((PATH, "a.mp4"), (STATUS, "IIIIII"), (PROBLEM, problem)):
             model.setData(index, value, role)
         image = QImage(800, 168, QImage.Format.Format_RGB32)
+        image.fill(QColor(p.bg))  # a new image holds whatever was in memory
         image.setDevicePixelRatio(2)
         painter = QPainter(image)
         option = QStyleOptionViewItem()

@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo/anahd.png" alt="AnaHD logo" width="128"></p>
+
 # AnaHD
 
 Turns analog FPV goggle DVR recordings into clean HD video, offline, on an NVIDIA GPU.

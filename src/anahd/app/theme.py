@@ -174,8 +174,6 @@ def stylesheet(p: Palette, fonts: Fonts) -> str:
     QLabel[role="hero"] {{ font-size: 13pt; }}
     QLabel[role="heading"] {{ color: {p.heading}; font-family: {display}; font-size: 24pt;
         font-weight: 800; }}
-    QLabel[role="logo"] {{ color: {p.heading}; font-family: {display}; font-size: 18pt;
-        font-weight: 800; }}
     QPushButton[role="step"] {{ border: none; background: transparent; padding: 8px 12px;
         color: {p.field}; font-weight: 400; }}
     QPushButton[role="step"]:enabled {{ color: {p.muted}; }}
