@@ -413,12 +413,12 @@ def pack(rgb: Tensor) -> Tensor:
 
 class RowWarp:
     """Per-frame output -> output warps from an :class:`anahd.wobble.RowPlan`: each row
-    moves by its own shift and roll."""
+    moves by its own shift, slope and curve."""
 
     def __init__(self, move: Tensor, free: Tensor, size: tuple[int, int], strength: float) -> None:
         self.w, self.h = size
         dev = move.device
-        self.move = move  # (N, 3, KNOTS) output pixels
+        self.move = move  # (N, 2 * TERMS, KNOTS) output pixels
         self.free = free  # (H, W) how far each pixel follows (wobble.loose_picture)
         self.strength = strength  # for the result line
         self.ys, self.xs = torch.meshgrid(
@@ -439,13 +439,13 @@ class RowWarp:
         device: torch.device,
     ) -> RowWarp:
         """``plan``'s corrections (source pixels) scaled by ``amount`` (0..1)."""
-        grow = np.array([size[0] / src[0], size[1] / src[1], size[1] / src[1]])
+        grow = np.array([[size[0] / src[0]], [size[1] / src[1]]])
         move = torch.from_numpy((plan.move * grow * amount).astype(np.float32)).to(device)
         loose = F.interpolate(
             torch.from_numpy(free).to(device)[None, None], size=(size[1], size[0]), mode="bilinear"
         )[0, 0]
         strength = float(plan.strength.mean()) * amount if len(plan.strength) else 0.0
-        return cls(move.transpose(1, 2), loose, size, strength)
+        return cls(move.flatten(2).transpose(1, 2), loose, size, strength)
 
     def warp(self, rgb: Tensor, osd: Tensor, i: int) -> Tensor:
         """The picture moved, the OSD left where it is. The OSD is first painted out with
@@ -454,9 +454,10 @@ class RowWarp:
             return rgb
         # Knots sit at the centres of equal bands, which is what align_corners=False means.
         rows = F.interpolate(self.move[i][None], size=self.h, mode="linear", align_corners=False)
-        dx, dy, roll = rows[0, :, :, None]
-        x = self.xs - self.free * dx
-        y = self.ys - self.free * (dy + roll * self.side)
+        x0, x1, x2, y0, y1, y2 = rows[0, :, :, None]
+        curve = self.side * self.side - 1 / 3
+        x = self.xs - self.free * (x0 + self.side * x1 + curve * x2)
+        y = self.ys - self.free * (y0 + self.side * y1 + curve * y2)
         gx = x * (2.0 / (self.w - 1)) - 1.0
         gy = y * (2.0 / (self.h - 1)) - 1.0
         moved = F.grid_sample(

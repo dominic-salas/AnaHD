@@ -9,6 +9,7 @@ import pytest
 from anahd.steady import _smooth
 from anahd.wobble import (
     KNOTS,
+    TERMS,
     RowSteps,
     WobbleConfig,
     knot_heights,
@@ -55,7 +56,7 @@ def test_vibration_that_bends_the_picture_is_measured_and_taken_out() -> None:
     # What is left over a slow drift, before and after, as a viewer sees it.
     fast = shaking - np.stack([_smooth(c, 2.0) for c in shaking.T], axis=1)
     before = float(np.std(fast[inner, rows]))
-    after = float(np.std((fast + p.move[..., 0])[inner, rows]))
+    after = float(np.std((fast + p.move[..., 0, 0])[inner, rows]))
     assert p.strength[inner].min() == 1.0
     assert after < 0.35 * before, f"{before:.2f} px of wobble became {after:.2f} px"
 
@@ -64,15 +65,15 @@ def _roll(rate: float, n: int = 120) -> RowSteps:
     """A roll that takes 8 frames to reach ``rate`` degrees per second and holds it."""
     v = np.zeros(n)
     v[40:48], v[48:68], v[68:76] = np.linspace(0, 1, 8), 1.0, np.linspace(1, 0, 8)
-    move = np.zeros((n, KNOTS, 3))
-    move[:, :, 2] = (np.radians(v * rate / 60) * W / 2)[:, None]
+    move = np.zeros((n, KNOTS, 2, TERMS))
+    move[:, :, 1, 1] = (np.radians(v * rate / 60) * W / 2)[:, None]
     return RowSteps(move, np.arange(n) > 0)
 
 
-@pytest.mark.parametrize("rate", [120.0, 180.0, 300.0, 720.0])
+@pytest.mark.parametrize("rate", [60.0, 120.0, 180.0, 300.0, 720.0])
 def test_rolls_and_flips_are_not_damped(rate: float) -> None:
     p = plan(_roll(rate), W)
-    off = np.degrees(np.abs(p.move[..., 2]) / (W / 2))
+    off = np.degrees(np.abs(p.move[..., 1, 1]) / (W / 2))
     assert off.max() <= 0.5  # degrees, anywhere: the same limit the finished video is held to
     if rate >= 180:
         assert np.all(p.move[50:66] == 0.0)  # nothing at all once the trick is under way
@@ -80,16 +81,16 @@ def test_rolls_and_flips_are_not_damped(rate: float) -> None:
 
 def test_shaking_does_not_pass_for_a_trick() -> None:
     n = 80
-    move = np.zeros((n, KNOTS, 3))
-    move[:, :, 2] = (np.radians(2.0) * W / 2) * (-1.0) ** np.arange(n)[:, None]  # +-2 deg/frame
+    move = np.zeros((n, KNOTS, 2, TERMS))
+    move[:, :, 1, 1] = (np.radians(2.0) * W / 2) * (-1.0) ** np.arange(n)[:, None]  # +-2 deg/frame
     p = plan(RowSteps(move, np.arange(n) > 0), W)
     assert p.strength[10:-10].min() == 1.0
 
 
 def test_unmeasured_frames_and_far_shifts_are_held_back() -> None:
     n = 60
-    move = np.zeros((n, KNOTS, 3))
-    move[:, :, 0] = 40.0 * (-1.0) ** np.arange(n)[:, None]
+    move = np.zeros((n, KNOTS, 2, TERMS))
+    move[:, :, 0, 0] = 40.0 * (-1.0) ** np.arange(n)[:, None]
     ok = np.arange(n) != 30
     p = plan(RowSteps(move, ok), W)
     assert np.all(p.move[30] == 0.0)
@@ -101,7 +102,7 @@ def test_nothing_to_measure_gives_no_correction() -> None:
     steps = measure([grey] * 5, np.zeros((H, W), bool))
     assert not steps.ok.any()
     assert np.all(plan(steps, W).move == 0.0)
-    assert plan(measure([], np.zeros((H, W), bool)), W).move.shape == (0, KNOTS, 3)
+    assert plan(measure([], np.zeros((H, W), bool)), W).move.shape == (0, KNOTS, 2, TERMS)
 
 
 def test_the_border_and_the_quads_own_parts_are_held() -> None:
@@ -126,8 +127,8 @@ def test_the_osd_stays_and_is_not_drawn_twice() -> None:
     osd[150:170, 200:206] = 1.0
     rgb = torch.full((3, H, W), 0.3)
     rgb[:, osd > 0] = 1.0
-    move = np.zeros((1, KNOTS, 3))
-    move[..., 0] = 10.0
+    move = np.zeros((1, KNOTS, 2, TERMS))
+    move[..., 0, 0] = 10.0
     warp = RowWarp.from_plan(
         RowPlan(move, np.ones(1)), np.ones((H, W), np.float32), 1.0, (W, H), (W, H),
         torch.device("cpu"),
@@ -168,5 +169,31 @@ def test_a_filmed_roll_and_flip_keep_their_angle() -> None:
         cv2.cvtColor(cv2.resize(syn.roll_truth(i), size), cv2.COLOR_BGR2GRAY) for i in range(100)
     ]
     p = plan(measure(frames, np.zeros((size[1], size[0]), bool)), size[0])
-    turned = np.degrees(np.abs(p.move[..., 2]) / (size[0] / 2))
+    turned = np.degrees(np.abs(p.move[..., 1, 1]) / (size[0] / 2))
     assert turned.max() <= 0.5, f"{turned.max():.2f} degrees"
+
+
+def test_a_frame_with_few_features_is_fitted_stiffly() -> None:
+    """Breakup leaves few features: rows must not each follow a stray one."""
+    from anahd.wobble import fit_rows
+
+    rng = np.random.default_rng(1)
+    bends = {}
+    for n in (1000, 150):
+        at = np.column_stack([rng.uniform(0, W, n), rng.uniform(0, H, n)])
+        moved = np.array([2.0, -1.0]) + rng.normal(0, 1.0, (n, 2))
+        fit = fit_rows(at, moved, (W, H), WobbleConfig())
+        assert np.allclose(fit[..., 0].mean(axis=0), [2.0, -1.0], atol=0.4)
+        bends[n] = float(fit[..., 0].std(axis=0).max())
+    assert bends[150] < bends[1000]
+
+
+def test_the_sides_may_move_differently_from_the_middle() -> None:
+    from anahd.wobble import fit_rows
+
+    ys, xs = np.mgrid[5:H:12, 5:W:12]
+    at = np.column_stack([xs.ravel(), ys.ravel()]).astype(np.float64)
+    s = (at[:, 0] - W / 2) / (W / 2)
+    moved = np.column_stack([1.0 + 2.0 * s, 0.5 - 1.5 * s + 3.0 * (s * s - 1 / 3)])
+    fit = fit_rows(at, moved, (W, H), WobbleConfig())
+    assert np.allclose(fit, [[1.0, 2.0, 0.0], [0.5, -1.5, 3.0]], atol=0.05)
