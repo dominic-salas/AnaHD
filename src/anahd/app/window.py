@@ -110,6 +110,7 @@ VIDEO = {".mp4", ".ts", ".mov", ".avi", ".mkv", ".m2ts", ".mts"}
 VIDEO_NAMES = ".mp4 .ts .mov .avi .mkv .m2ts .mts"  # in the order people meet them
 SD_CARD_DEPTH = 2  # DCIM\\100MEDIA: how far below a dropped folder recordings are looked for
 SAMPLE = Path(__file__).parent / "sample"  # one frame of a real flight, before and after
+INTRO_WIDTH = 488  # px: the same short lines in a window of any width
 SAMPLE_PART = QRect(8, 12, 944, 708)  # of 960x720: without the recording's own dark edge
 
 DROP_PAGE, CLIPS_PAGE, RESULTS_PAGE = 0, 1, 2
@@ -420,6 +421,7 @@ class MainWindow(QMainWindow):
         )
         intro.setProperty("role", "hero")
         intro.setWordWrap(True)
+        intro.setMaximumWidth(INTRO_WIDTH)
         zone = QVBoxLayout()
         zone.setSpacing(0)
         zone.addStretch(2)
@@ -740,6 +742,7 @@ class MainWindow(QMainWindow):
             ("Look for a newer version", lambda: webbrowser.open(problems.RELEASES_URL)),
             ("Report a problem", self._report),
             ("Copy details for a report", self._copy_details),
+            ("Suggest an idea", lambda: webbrowser.open(problems.IDEA_URL)),
         ):
             menu.addAction(text, act)
         menu.addSeparator()
@@ -892,7 +895,7 @@ class MainWindow(QMainWindow):
             self._refresh()
 
     def _note_problem(self, why: str) -> None:
-        self._last_problem = why
+        self._last_problem = problems.public(why, self._clips)
         problems.remember(problems.private(why))
 
     def _selected(self) -> Clip | None:

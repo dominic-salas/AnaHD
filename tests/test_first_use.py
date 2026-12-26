@@ -330,10 +330,31 @@ def test_a_report_is_filled_in_without_the_users_name(
     window._report()
     link = urllib.parse.urlparse(opened[0])
     assert (link.netloc, link.path) == ("github.com", "/dominic-salas/AnaHD/issues/new")
-    body = urllib.parse.parse_qs(link.query)["body"][0]
-    assert "RTX 4070 Ti, driver 591.44" in body and "a.mp4: failed" in body
-    assert "firstname" not in body
+    fields = urllib.parse.parse_qs(link.query)
+    body = fields["details"][0]
+    assert "RTX 4070 Ti, driver 591.44" in body and "[file].mp4: failed" in body
+    assert "firstname" not in body and "Videos" not in body
+    forms = Path(__file__).parents[1] / ".github" / "ISSUE_TEMPLATE"
+    form = (forms / fields["template"][0]).read_text(encoding="utf-8")
+    assert "id: details" in form
+    assert (forms / problems.IDEA_URL.split("template=")[1]).is_file()
     assert "firstname" not in problems.log_path().read_text(encoding="utf-8")
+
+
+def test_a_report_names_no_folders_or_recordings() -> None:
+    clip = Path("/videos/Sam at home.mp4")
+    said = "Sam at home.mp4 can't be read; AnaHD_Sam at home.mp4 was not written"
+    assert "Sam" not in problems.public(said, [clip])
+    for text, shown in (
+        ("cannot open D:\\Sam\\my clips\\a b.mp4: denied", "cannot open [file].mp4: denied"),
+        ("could not count D:/Sam/a.ts because", "could not count [file].ts because"),
+        ("[Errno 13] denied: 'D:\\\\Sam\\\\a b'", "[Errno 13] denied: [file]"),
+        ("not found: \\\\nas\\Sam's flights", "not found: [file]"),
+        ("/mnt/sam/a.partial.mp4: full", "[file].mp4: full"),
+        ('File "C:\\x y\\anahd\\media.py", line 3', "File media.py, line 3"),
+        ("24/60 fps, see https://ffmpeg.org/doc", "24/60 fps, see https://ffmpeg.org/doc"),
+    ):
+        assert problems.public(text) == shown
 
 
 def test_a_very_long_error_still_makes_a_link_browsers_take() -> None:

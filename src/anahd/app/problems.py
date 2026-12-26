@@ -16,12 +16,14 @@ import subprocess
 import sys
 import time
 import urllib.parse
+from collections.abc import Iterable
 from pathlib import Path
 
 from anahd import __version__
 from anahd.media import NO_WINDOW
 
 REPO = "https://github.com/dominic-salas/AnaHD"
+IDEA_URL = f"{REPO}/issues/new?template=feature_request.yml"
 GUIDE_URL = f"{REPO}#use"
 RELEASES_URL = f"{REPO}/releases/latest"
 DRIVER_URL = "https://www.nvidia.com/en-us/drivers/"
@@ -108,6 +110,15 @@ def remember(what: str) -> None:
 
 # ----- a report -----
 
+# A path starts at a drive, a network share, the home folder or a root folder. It ends at its
+# quote, at the first known file type, or else at the end of the line or a colon.
+_START = r"(?:(?<![A-Za-z])[A-Za-z]:[\\/]|\\\\|~[\\/]|(?<![\w:/.~\]])/(?=\w))"
+_TYPES = r"\.(?:mp4|ts|mov|avi|mkv|m2ts|mts|partial|py|pyd|dll|exe|pt|json|ini|log|txt|mcm|png|jpg)"
+_PATH = re.compile(
+    rf"""(['"]){_START}[^\n]*?\1|{_START}[^\n:"]*?{_TYPES}(?:{_TYPES})*\b|{_START}[^\n:"]*""",
+    re.IGNORECASE,
+)
+
 
 def private(text: str) -> str:
     """``text`` without the user's name: their home folder becomes "~"."""
@@ -117,6 +128,25 @@ def private(text: str) -> str:
     forms = {home, home.replace("\\", "/"), home.replace("\\", "\\\\")}
     pattern = "|".join(re.escape(form) for form in sorted(forms, key=len, reverse=True))
     return re.sub(rf"(?:{pattern})(?![\w.-])", "~", text, flags=re.IGNORECASE)
+
+
+def _file(found: re.Match[str]) -> str:
+    """What stays of a path in a report: the name of a program file, or only the type."""
+    path = found.group(0).strip("'\"")
+    name = re.split(r"[\\/]", path)[-1]
+    if re.search(r"\.(?:py|dll|pyd|exe)$", name, re.IGNORECASE):
+        return name
+    kind = re.search(r"\.\w{1,5}$", name)
+    return "[file]" + (kind.group(0) if kind else "")
+
+
+def public(text: str, recordings: Iterable[Path] = ()) -> str:
+    """``text`` for a public page: no folders, and no names of ``recordings`` or of other
+    files outside the program. Where a path ends is a guess, so it rather takes too much."""
+    for path in sorted(recordings, key=lambda p: len(str(p)), reverse=True):
+        for form in (str(path), path.name, f"AnaHD_{path.stem}"):
+            text = re.sub(re.escape(form), lambda _: "[recording]", text, flags=re.IGNORECASE)
+    return _PATH.sub(_file, private(text))
 
 
 def graphics_card() -> str:
@@ -149,25 +179,19 @@ def details(cleaning: str, problem: str = "") -> str:
         f"Cleaning: {cleaning}",
     ]
     if problem:
-        lines.append(f"Error text: {private(problem)}")
+        lines.append(f"Error text: {public(problem)}")
     return "\n".join(lines)
 
 
 def report_url(facts: str) -> str:
-    """A new GitHub issue with ``facts`` filled in."""
-    body = (
-        "**What happened** (and what you expected):\n\n\n"
-        "**Camera, VTX and goggles or DVR that made the recording:**\n\n\n"
-        f"**Filled in by AnaHD**\n```\n{facts}\n```\n\n"
-        "A before/after screenshot helps a lot when the result looks wrong. "
-        "Please don't attach whole flights.\n"
-    )
+    """The project's problem form (.github/ISSUE_TEMPLATE) with ``facts`` filled in."""
 
     def url(text: str) -> str:
-        return f"{REPO}/issues/new?" + urllib.parse.urlencode({"body": text})
+        fields = {"template": "bug_report.yml", "details": text}
+        return f"{REPO}/issues/new?{urllib.parse.urlencode(fields)}"
 
-    link, kept = url(body), len(facts)
+    link, kept = url(facts), len(facts)
     while len(link) > URL_LIMIT and kept > 1:
         kept = kept * 3 // 4  # escaped characters take three: measured, not worked out
-        link = url(body.replace(facts, f"{facts[:kept]}\n(cut short)"))
+        link = url(f"{facts[:kept]}\n(cut short)")
     return link

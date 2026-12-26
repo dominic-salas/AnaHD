@@ -163,9 +163,17 @@ Every remaster setting has a flag (`--look-warmth 20`, `--look-motion-blur 39`,
 - **The result looks wrong.** Compare **Learned** with **Classic** (bottom of the window) on a
   short clip.
 
-Anything else: **Help > Report a problem** opens an issue in your browser with the version,
-Windows, graphics card and last error filled in (your home folder's name is taken out). Read
-it, add what happened, and submit it yourself; AnaHD sends nothing. Errors are also kept in
+## Report a bug or ask for something
+
+- **A bug:** in the app, **Help > Report a problem**, or
+  [open the form](https://github.com/dominic-salas/AnaHD/issues/new?template=bug_report.yml).
+- **An idea or request:** in the app, **Help > Suggest an idea**, or
+  [open the form](https://github.com/dominic-salas/AnaHD/issues/new?template=feature_request.yml).
+
+Both open a short form on GitHub in your browser (a free GitHub account is needed). From the
+app, the bug form comes with the version, Windows, graphics card and last error filled in,
+without folders or the names of your recordings. Read it, add what happened, and submit it
+yourself; nothing is posted until you do. Errors are also kept in
 `%LOCALAPPDATA%\AnaHD\anahd.log` on your PC.
 
 ## Made for one setup: what that means for yours

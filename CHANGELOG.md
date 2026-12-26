@@ -20,8 +20,10 @@
 - **Errors in plain words, on the page.** No usable graphics card, a full disk, a protected
   folder and a damaged file each say what to do. A file that can't be read no longer shows
   the last clip's picture, is not counted by Clean, and no longer stops other clips' reading.
-- **Help menu:** the guide, newer versions, the app's version, and Report a problem, which
-  opens a filled-in GitHub issue in the browser to check and submit. AnaHD sends nothing itself.
+- **Help menu:** the guide, newer versions, the app's version, Report a problem and
+  Suggest an idea. Both open a short GitHub form in the browser to check and submit; a problem
+  comes with the version, graphics card and last error filled in, without folders or the names
+  of recordings. Nothing is posted until you submit it.
   Errors are kept in `%LOCALAPPDATA%\AnaHD\anahd.log`.
 - **Tidier controls.** The steps stay centred, the footer's choices are single buttons with the
   present choice ticked, and Reset and the estimated speed stay in sight while the settings

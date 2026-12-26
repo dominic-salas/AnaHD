@@ -1,0 +1,32 @@
+# The app opens this form and fills in "details" (app/problems.py): keep the file name and ids.
+name: Report a problem
+description: A clip that fails, an error, or a result that looks wrong
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: And what you expected. One sentence is fine.
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details from AnaHD
+      description: >-
+        Filled in when you come from the app (Help > Report a problem). Otherwise paste
+        Help > Copy details for a report, or write the AnaHD version, Windows version, graphics
+        card and any error text. This page is public: read it before you submit.
+      render: text
+  - type: input
+    id: gear
+    attributes:
+      label: Camera, VTX and goggles or DVR that made the recording
+  - type: textarea
+    id: pictures
+    attributes:
+      label: Screenshots
+      description: >-
+        Optional, but very helpful when a result looks wrong: a before/after from the results
+        page. Please don't attach whole flights; a few seconds is plenty.
