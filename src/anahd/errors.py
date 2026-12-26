@@ -5,6 +5,10 @@ class AnaHDError(Exception):
     """Base class for errors reported to the user without a traceback."""
 
 
+class NoGpuError(AnaHDError):
+    """This PC has no graphics card AnaHD can run on: true for every clip."""
+
+
 class MediaError(AnaHDError):
     """FFmpeg/ffprobe is missing, or could not read or write a file."""
 

@@ -11,6 +11,7 @@ back to a setting or a moment is instant.
 from __future__ import annotations
 
 import threading
+import traceback
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,6 +21,8 @@ from numpy.typing import NDArray
 from PySide6.QtCore import QObject, QThread, Signal
 from PySide6.QtGui import QImage
 
+from anahd.app import problems
+from anahd.errors import AnaHDError, NoGpuError
 from anahd.remaster import RemasterParams
 
 KEEP = 24  # finished previews remembered
@@ -54,6 +57,7 @@ def to_qimage(rgb: NDArray[np.uint8]) -> QImage:
 class FramePreviewer(QThread):
     ready = Signal(object)  # Shown
     failed = Signal(object, str)  # Request, why
+    no_gpu = Signal(str)  # why no card here can be used: true for every clip
     busy = Signal(bool)  # rendering (for the spinner)
 
     def __init__(self, parent: QObject | None = None) -> None:
@@ -106,7 +110,13 @@ class FramePreviewer(QThread):
             except Exception as exc:
                 if self._stop:
                     return  # the app is closing: nobody is waiting for this one
-                self.failed.emit(req, f"{type(exc).__name__}: {exc}")
+                if isinstance(exc, NoGpuError):
+                    self.no_gpu.emit(str(exc))
+                if isinstance(exc, AnaHDError):
+                    self.failed.emit(req, str(exc))
+                else:
+                    problems.remember(traceback.format_exc())
+                    self.failed.emit(req, f"{type(exc).__name__}: {exc}")
             finally:
                 with self._lock:
                     more = self._next is not None

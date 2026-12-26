@@ -7,7 +7,7 @@ import re
 
 import torch
 
-from anahd.errors import AnaHDError
+from anahd.errors import NoGpuError
 
 OLDEST = "a GeForce GTX 16 or RTX 20 series card or newer"
 
@@ -53,14 +53,14 @@ def engine_tag(dtype: torch.dtype) -> str:
 def cuda_device() -> torch.device:
     """The GPU to clean on, or a plain explanation of why there is none."""
     if not torch.cuda.is_available():
-        raise AnaHDError(
-            "no NVIDIA graphics card found, or its driver is too old (CUDA 12.8 or newer "
-            "is needed): update the driver, or use the command line's --cpu (slow)"
+        raise NoGpuError(
+            "no NVIDIA graphics card found, or its driver is too old: "
+            "install NVIDIA's newest driver, or use the command line's --cpu (slow)"
         )
     capability = torch.cuda.get_device_capability()
     if not runs_on(capability, torch.cuda.get_arch_list()):
         name = torch.cuda.get_device_name()
-        raise AnaHDError(
+        raise NoGpuError(
             f"{name} is older than AnaHD supports (compute {capability[0]}.{capability[1]}); "
             f"it needs {OLDEST}, or use the command line's --cpu (slow)"
         )

@@ -15,16 +15,10 @@ runs on your PC.
 Windows 10 or 11, NVIDIA GTX 16 or RTX 20 series or newer. 1.8 GB download, about 5 GB
 installed. A 3-minute flight takes about 10 minutes on an RTX 4070 Ti.
 
-<p align="center"><img src="docs/breakup_before_after.png" alt="One frame with heavy breakup in AnaHD's preview: the recording (left of the line) and AnaHD (right of it)"></p>
+<p align="center"><img src="docs/before_after.png" alt="One frame at a playground, with a band of breakup: the recording (left) and AnaHD (right)"></p>
 
-One frame with heavy breakup, in the app's preview: the recording left of the line, AnaHD
-right of it. In motion: [46-second before/after video](https://dvsalas.com/assets/video/anahd-before-after.mp4).
-
-<p align="center"><img src="docs/before_after.png" alt="Plain upscale (left) and AnaHD (right), whole frame"></p>
-<p align="center"><img src="docs/before_after_detail.png" alt="Plain upscale (left) and AnaHD (right), 1:1 detail"></p>
-
-A cleaner recording. Left: its picture area upscaled with plain Lanczos. Right: AnaHD. Same frame of a
-daytime flight at 1920x1440 (4:3). Lower: a 1:1 crop of that frame, bare branches included.
+One frame with a band of breakup: the recording on the left, AnaHD at its default settings on
+the right. In motion: [19-second before/after video](https://dvsalas.com/assets/video/anahd-before-after.mp4).
 
 **Who it is for.** Pilots who fly analog without an action camera and want the recording
 they already have to look as good as it can. It does not turn analog into GoPro footage: if
@@ -42,8 +36,10 @@ admin rights), offers a desktop shortcut and a Start-menu entry with an uninstal
 brings everything it needs to run: FFmpeg, PyTorch's CUDA libraries and the model.
 TensorRT (below) is the one optional extra and is not part of the installer.
 
-The installer isn't code-signed, so Windows may warn you when you run it. To check the
-file, compare its SHA-256 with `SHA256SUMS.txt` on the release page.
+The installer isn't code-signed, so Windows may show "Windows protected your PC" when you
+run it: press **More info**, then **Run anyway**. To check the file first, compare its
+SHA-256 (`Get-FileHash AnaHD-<version>-setup.exe` in PowerShell) with `SHA256SUMS.txt` on
+the release page.
 
 **Needs**
 - Windows 10 or 11, 64-bit.
@@ -58,7 +54,7 @@ file, compare its SHA-256 with `SHA256SUMS.txt` on the release page.
   app's CUDA 12.8 PyTorch). It makes the GPU steps that support it faster. Without it
   AnaHD runs the same steps in plain PyTorch, with the same picture, just slower; nothing
   is blocked. It is about 2.2 GB, too big for the installer, so the app shows a "Download
-  TensorRT" button under its header that fetches it from NVIDIA into your own AnaHD folder
+  TensorRT" button under its header, once clips are added, that fetches it from NVIDIA into your own AnaHD folder
   (`%LOCALAPPDATA%\AnaHD\tensorrt`, no admin rights). You can also get it from
   [NVIDIA's TensorRT page](https://developer.nvidia.com/tensorrt-getting-started)
   (download the CUDA 12 build, version 10.15). The first time a step uses it, it builds a
@@ -71,9 +67,10 @@ file, compare its SHA-256 with `SHA256SUMS.txt` on the release page.
 
 ## Use
 
-<p align="center"><img src="docs/app.png" alt="AnaHD: the clips page with cut markers, the before/after preview and the remaster settings"></p>
+<p align="center"><img src="docs/app.png" alt="AnaHD: the clips page with a cut on the timeline, the before/after preview and the remaster settings"></p>
 
-**1 Clips.** Drop recordings (or folders) on the window or on the desktop shortcut.
+**1 Clips.** Drop recordings (or folders, or the DVR's SD card) on the window or on the
+desktop shortcut.
 
 - Pick a clip to play it and scrub through it.
 - **Cut** leaves a stretch out: it drops a cut marker at the playhead; drag its edges, or
@@ -100,7 +97,7 @@ file, compare its SHA-256 with `SHA256SUMS.txt` on the release page.
 
 While paused, the preview shows the playhead frame before and after with your settings;
 drag the line across it. It updates as you move the sliders. Under the settings is an
-estimated speed, in red when the chosen effects would take a 3-minute flight past ten
+estimated speed, highlighted when the chosen effects would take a 3-minute flight past ten
 minutes. **Reset to defaults** brings back the approved look; the settings are remembered
 between runs.
 
@@ -144,6 +141,35 @@ faster, softer), `--model PATH`, `--force` (overwrite), `-o`, `--start`, `--dura
 Every remaster setting has a flag (`--look-warmth 20`, `--look-motion-blur 39`,
 `--look-superview stretch`, `--look-osd-redraw`, ...; `anahd --help` lists them), and
 `--no-look` gives the cleaning alone.
+
+## If something goes wrong
+
+- **AnaHD says it needs an NVIDIA card, or that the card or driver is too old.** It needs a
+  GTX 16 or RTX 20 series card or newer.
+  With such a card, install the newest [NVIDIA driver](https://www.nvidia.com/en-us/drivers/)
+  and restart the PC.
+- **"Can't be read" on a clip.** The file is damaged, not fully copied, or was cut off when
+  the DVR lost power. Copy it from the SD card again, then remove the clip and add it
+  again.
+- **A clip is left out as digital.** See [below](#made-for-one-setup-what-that-means-for-yours):
+  select it and press **Include anyway**.
+- **It is slow, or stops for lack of memory.** Close games and other programs that use the
+  graphics card. Classic cleaning and fewer effects are lighter.
+- **The result looks wrong.** Compare **Learned** with **Classic** (bottom of the window) on a
+  short clip.
+
+## Report a bug or ask for something
+
+- **A bug:** in the app, **Help > Report a problem**, or
+  [open the form](https://github.com/dominic-salas/AnaHD/issues/new?template=bug_report.yml).
+- **An idea or request:** in the app, **Help > Suggest an idea**, or
+  [open the form](https://github.com/dominic-salas/AnaHD/issues/new?template=feature_request.yml).
+
+Both open a short form on GitHub in your browser (a free GitHub account is needed). From the
+app, the bug form comes with the version, Windows, graphics card and last error filled in,
+without folders or the names of your recordings. Read it, add what happened, and submit it
+yourself; nothing is posted until you do. Errors are also kept in
+`%LOCALAPPDATA%\AnaHD\anahd.log` on your PC.
 
 ## Made for one setup: what that means for yours
 
@@ -259,8 +285,9 @@ checked against a pinned SHA-256. Building the installer and making a release:
 ## Support
 
 AnaHD is free. If it saved your footage and you'd like to say thanks, you can
-[buy me a coffee on Ko-fi](https://ko-fi.com/dvsalas). A star on the repository makes it
-easier for other pilots to find.
+[buy me a coffee on Ko-fi](https://ko-fi.com/dvsalas) or support me on
+[Patreon](https://www.patreon.com/dvsalas). A star on the repository makes it easier for
+other pilots to find.
 
 ## Licences and credits
 

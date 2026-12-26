@@ -1,0 +1,22 @@
+# The app opens this form (app/problems.py): keep the file name.
+name: Suggest an idea
+description: Something AnaHD could do, or do better, with your footage
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like AnaHD to do?
+      description: One sentence is fine. This page is public.
+    validations:
+      required: true
+  - type: textarea
+    id: now
+    attributes:
+      label: How do you manage without it now?
+      description: Optional.
+  - type: input
+    id: gear
+    attributes:
+      label: Your camera, VTX, goggles or DVR, and graphics card
+      description: Optional, if it matters for this.

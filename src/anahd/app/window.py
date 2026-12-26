@@ -18,9 +18,12 @@ import os
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Sequence
+import traceback
+import webbrowser
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import TracebackType
 from typing import cast
 
 from PySide6.QtCore import (
@@ -28,11 +31,22 @@ from PySide6.QtCore import (
     QItemSelectionModel,
     QLocale,
     QObject,
+    QRect,
     QSettings,
     Qt,
     QTime,
 )
-from PySide6.QtGui import QAction, QCloseEvent, QImage, QKeyEvent, QMouseEvent, QPixmap
+from PySide6.QtGui import (
+    QAction,
+    QCloseEvent,
+    QDragEnterEvent,
+    QDragLeaveEvent,
+    QDropEvent,
+    QImage,
+    QKeyEvent,
+    QMouseEvent,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -46,6 +60,8 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
+    QSpacerItem,
     QSplitter,
     QStackedWidget,
     QSystemTrayIcon,
@@ -54,7 +70,7 @@ from PySide6.QtWidgets import (
 )
 
 from anahd import __version__, bundle
-from anahd.app import taskbar, theme, windowchrome
+from anahd.app import problems, taskbar, theme, windowchrome
 from anahd.app.cliplist import (
     DETAILS,
     PATH,
@@ -68,10 +84,15 @@ from anahd.app.cliplist import (
     pixmap_from_png,
 )
 from anahd.app.cutedit import CutEditor
+from anahd.app.dropframe import DropFrame
+from anahd.app.elide import ElidedLabel
 from anahd.app.eta import Eta
+from anahd.app.footer import Choice
 from anahd.app.framepreview import FramePreviewer, Request, Shown
 from anahd.app.frames import FrameReader, Pair, Probed, Still
+from anahd.app.gpucheck import GpuCheck
 from anahd.app.look import Brand, DotTitle, Spinner, StatusDot, app_icon
+from anahd.app.notice import MARGIN, Notice
 from anahd.app.player import PlayThread, Screen
 from anahd.app.preview import Preview, Wipe
 from anahd.app.remaster_panel import RemasterPanel
@@ -87,14 +108,21 @@ from anahd.origin import HDZERO_NOTE, Origin
 from anahd.remaster import RemasterParams
 
 VIDEO = {".mp4", ".ts", ".mov", ".avi", ".mkv", ".m2ts", ".mts"}
+VIDEO_NAMES = ".mp4 .ts .mov .avi .mkv .m2ts .mts"  # in the order people meet them
+SD_CARD_DEPTH = 2  # DCIM\\100MEDIA: how far below a dropped folder recordings are looked for
+SAMPLE = Path(__file__).parent / "sample"  # one frame of a real flight, before and after
+INTRO_WIDTH = 488  # px: the same short lines in a window of any width
+SAMPLE_PART = QRect(8, 12, 944, 708)  # of 960x720: without the recording's own dark edge
 
 DROP_PAGE, CLIPS_PAGE, RESULTS_PAGE = 0, 1, 2
 WAITING, QUEUED, CLEANING, DONE, FAILED = "waiting", "queued", "cleaning", "done", "failed"
-PAUSED_HEADING = "Preview · Paused: before / after with your settings; drag the line"
-LIVE_HEADING = "Cleaning · live: before / after as it is cleaned; drag the line"
+PAUSED_HEADING = "Preview · drag the line to compare"
+LIVE_HEADING = "Cleaning · live: drag the line to compare"
 BUSY_HEADING = "Preview · before / after paused while cleaning"
 START_S = 9.0  # a queued clip's start-up (measuring, loading the models)
 
+
+SHRINKS = QSizePolicy.Policy.Maximum  # as wide as asked for, or less when room is short
 
 CLEANED = "cleaned"  # settings group: how each output was made (cuts, picture area)
 SPEED_RATIOS = "speed_ratio"  # settings group: this machine's measured speed ratios
@@ -118,6 +146,7 @@ class Clip:
     as_analog: bool = False  # an HDZero-looking clip the user chose to clean as analog
     params: RemasterParams | None = None  # the settings it was cleaned with
     learned: bool = True  # cleaned with the learned engine (else the classic one)
+    unreadable: bool = False  # not a video FFmpeg can open: nothing to clean
     take: int = 1  # which cleaning of the recording: 2 writes "AnaHD_<name> (2).mp4", ...
 
     @property
@@ -188,28 +217,48 @@ class Page(QWidget):
 
 
 def videos_in(paths: Sequence[Path]) -> list[Path]:
-    """Recordings among ``paths``; folders stand for the recordings directly inside them.
+    """Recordings among ``paths``; folders stand for the recordings inside them.
     AnaHD's own outputs are left out."""
     found: list[Path] = []
     for path in paths:
-        files = sorted(p for p in path.iterdir() if p.is_file()) if path.is_dir() else [path]
-        for f in files:
-            if f.suffix.lower() in VIDEO and not is_output(f) and f.is_file():
-                found.append(f)
+        found += _in_folder(path) if path.is_dir() else _recordings([path])
     return found
+
+
+def _recordings(files: Iterable[Path]) -> list[Path]:
+    return [f for f in files if f.suffix.lower() in VIDEO and not is_output(f) and f.is_file()]
+
+
+def _in_folder(folder: Path, depth: int = SD_CARD_DEPTH) -> list[Path]:
+    """The recordings directly in ``folder``; without any, those in the folders below it (an
+    SD card keeps them in DCIM\\100MEDIA). A folder Windows won't open counts as empty."""
+    try:
+        inside = sorted(folder.iterdir())
+        found = _recordings(inside)
+        below = [p for p in inside if p.is_dir() and not p.name.startswith((".", "$"))]
+    except OSError:
+        return []
+    if found or depth == 0:
+        return found
+    return [f for sub in below for f in _in_folder(sub, depth - 1)]
 
 
 def clock(seconds: float) -> str:
     return f"{int(seconds // 60)}:{int(seconds % 60):02d}"
 
 
+def file_size(path: Path) -> str:
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return ""
+    return QLocale().formattedDataSize(size, 1, QLocale.DataSizeFormat.DataSizeTraditionalFormat)
+
+
 def output_details(clip: Clip, out: Path, part: int | None) -> str:
     """A cleaned file's own length and size on disk (not its recording's)."""
-    try:
-        size = QLocale().formattedDataSize(
-            out.stat().st_size, 1, QLocale.DataSizeFormat.DataSizeTraditionalFormat
-        )
-    except OSError:
+    size = file_size(out)
+    if not size:
         return "File moved or deleted"
     return f"{clock(clip.output_length(part))}   {size}" if clip.duration > 0 else size
 
@@ -263,7 +312,8 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle(f"AnaHD {__version__}")
         self.setWindowIcon(app_icon())
-        self.resize(1500, 820)  # room for the cut editor's row, so the window never widens itself
+        room = self.screen().availableGeometry()  # a laptop's can be smaller than this
+        self.resize(min(1500, room.width()), min(820, room.height()))
         self.setAcceptDrops(True)
         self._settings = settings
         self._fonts = theme.load_fonts()
@@ -280,7 +330,10 @@ class MainWindow(QMainWindow):
         self._previewer = FramePreviewer(self)
         self._previewer.ready.connect(self._preview_ready)
         self._previewer.failed.connect(self._preview_failed)
+        self._previewer.no_gpu.connect(self._no_gpu)
         self._last_shown: Shown | None = None
+        self._loaded: Path | None = None  # the clip whose picture the player shows
+        self._last_problem = ""  # for a report
 
         self._runner = Runner(self)
         self._runner.progress.connect(self._progress)
@@ -309,6 +362,9 @@ class MainWindow(QMainWindow):
             self.restoreGeometry(geometry)  # type: ignore[arg-type, unused-ignore]
         self._refresh()
         self._update_speed()
+        self._gpu_check = GpuCheck()
+        self._gpu_check.unusable.connect(self._no_gpu)
+        self._gpu_check.start()
 
     # ----- layout -----
 
@@ -321,7 +377,11 @@ class MainWindow(QMainWindow):
         for step in (self._step_clips, self._step_results):
             step.setProperty("role", "step")
         self._dot = StatusDot()
-        self._header_status = data()
+        self._header_status = ElidedLabel()
+        self._header_status.setProperty("role", "data")
+        self._help_button = QPushButton("Help")
+        self._help_button.setProperty("flat", True)
+        self._help_button.clicked.connect(self._show_help)
         self._theme_button = QPushButton()
         self._theme_button.setProperty("flat", True)
         self._theme_button.clicked.connect(self._toggle_theme)
@@ -331,24 +391,27 @@ class MainWindow(QMainWindow):
         header = QFrame()
         header.setProperty("role", "header")
         header.setFixedHeight(56)
+        # The steps sit in the middle of the window whatever the status beside them says:
+        # both sides get the same share of the rest.
         top = QHBoxLayout(header)
-        top.setContentsMargins(24, 0, 16, 0)
-        top.addWidget(logo)
-        top.addStretch(1)
-        top.addWidget(self._step_clips)
-        top.addWidget(eyebrow("——"))
-        top.addWidget(self._step_results)
-        top.addStretch(1)
-        top.addWidget(self._dot)
-        top.addWidget(self._header_status)
-        top.addSpacing(12)
-        top.addWidget(self._theme_button)
-        top.addWidget(quit_button)
+        top.setContentsMargins(MARGIN, 0, 16, 0)
+        top.setSpacing(0)
+        top.addLayout(row(logo, 1), 1)
+        top.addLayout(row(self._step_clips, eyebrow("——"), self._step_results))
+        status = row(self._dot, self._header_status)
+        status.insertStretch(0, 1)
+        status.insertSpacing(0, 16)
+        status.addSpacing(8)
+        for flat in (self._help_button, self._theme_button, quit_button):
+            status.addWidget(flat)
+        status.setSpacing(4)
+        top.addLayout(status, 1)
         if embedded():  # the host window has the name, the theme and the window buttons
             for item in (logo, self._theme_button, quit_button):
                 item.hide()
-        else:
-            windowchrome.attach(self, header)
+        elif windowchrome.attach(self, header) is not None:
+            # As much on the left as the window's buttons take on the right (if it fits).
+            top.insertItem(1, QSpacerItem(3 * windowchrome.BUTTON_WIDTH, 0, SHRINKS))
 
         # Empty: one big drop target that says what to do.
         self._drop_zone = Page()
@@ -360,11 +423,11 @@ class MainWindow(QMainWindow):
         )
         intro.setProperty("role", "hero")
         intro.setWordWrap(True)
-        intro.setMaximumWidth(560)
-        zone = QVBoxLayout(self._drop_zone)
-        zone.setContentsMargins(64, 48, 64, 48)
+        intro.setMaximumWidth(INTRO_WIDTH)
+        zone = QVBoxLayout()
+        zone.setSpacing(0)
         zone.addStretch(2)
-        zone.addWidget(eyebrow("• Runs on this PC. Nothing is uploaded"))
+        zone.addWidget(eyebrow("Runs on this PC. Nothing is uploaded."))
         zone.addSpacing(16)
         zone.addWidget(self._title)
         zone.addSpacing(24)
@@ -373,15 +436,28 @@ class MainWindow(QMainWindow):
         zone.addLayout(
             row(
                 button("Add clips", self._choose_clips, primary=True),
-                button("Add a folder", self._choose_folder),
+                button("Add folder", self._choose_folder),
                 1,
             )
         )
-        zone.addStretch(3)
+        zone.addSpacing(16)
+        zone.addWidget(note(f"Reads {VIDEO_NAMES}"))
+        zone.addStretch(2)
+        # Beside it, what AnaHD does: one frame of a real flight, to drag the line across.
+        self._sample = Wipe()
+        self._sample.setMinimumSize(320, 160)
+        self._sample.backdrop = False
+        self._sample.split = 0.52  # clear of the posts and the OSD's figures
+        before, after = (QPixmap(str(SAMPLE / f"{name}.jpg")) for name in ("before", "after"))
+        self._sample.show_pair(before.copy(SAMPLE_PART), after.copy(SAMPLE_PART))
+        start = QHBoxLayout(self._drop_zone)
+        start.setContentsMargins(64, 32, 64, 32)
+        start.setSpacing(64)
+        start.addLayout(zone, 4)
+        start.addWidget(self._sample, 5)
 
         # 1 CLIPS: the list, and a player with the cut timeline.
         self._list = ClipList()
-        self._list.dropped.connect(self.add_paths)
         self._list.itemSelectionChanged.connect(self._selection_changed)
         self._remove = button("Remove", self._remove_selected)
         left = column(
@@ -389,8 +465,8 @@ class MainWindow(QMainWindow):
             heading("Your recordings"),
             self._list,
             row(
-                button("Add more", self._choose_clips),
-                button("Add a folder", self._choose_folder),
+                button("Add clips", self._choose_clips),
+                button("Add folder", self._choose_folder),
                 self._remove,
                 1,
             ),
@@ -470,12 +546,20 @@ class MainWindow(QMainWindow):
         self._panel.set_params(self._saved_params())
         self._panel.changed.connect(self._params_changed)
         self._panel.reset_button.clicked.connect(self._forget_speed)
-        settings_col = column(eyebrow("Remaster settings"), self._panel, stretch=self._panel)
+        # Reset and the estimate stay in sight however far the settings are scrolled.
+        self._panel.reset_button.setProperty("flat", True)
+        self._panel.reset_button.setProperty("tight", True)
+        settings_col = column(
+            row(eyebrow("Remaster settings"), 1, self._panel.reset_button),
+            self._panel,
+            self._panel.speed,
+            stretch=self._panel,
+        )
         middle = split_page(right, settings_col, (8, 3))
         middle_layout = middle.layout()
         if middle_layout is not None:
             middle_layout.setContentsMargins(0, 0, 0, 0)
-        self._list_page = split_page(left, middle, (3, 9))
+        self._list_page = split_page(left, middle, (2, 7))
 
         # 2 RESULTS: each cleaned clip against its recording.
         self._results = QListWidget()
@@ -493,7 +577,8 @@ class MainWindow(QMainWindow):
                 "Clean this recording once more with other settings or cuts. "
                 "It gets a new file; the one you have is kept."
             )
-        self._preview_caption = data()
+        self._preview_caption = ElidedLabel(mode=Qt.TextElideMode.ElideMiddle)
+        self._preview_caption.setProperty("role", "data")
         rleft = column(
             eyebrow("Step 2 · Results"),
             heading("Cleaned clips"),
@@ -501,9 +586,9 @@ class MainWindow(QMainWindow):
             stretch=self._results,
         )
         rright = column(
-            eyebrow("Before / after · Drag the line to compare"),
+            eyebrow("Before / after · drag the line to compare"),
             self._preview,
-            row(self._preview_caption, 1, self._result_again, self._show, self._open),
+            row(self._preview_caption, self._result_again, self._show, self._open),
             stretch=self._preview,
         )
         self._results_page = split_page(rleft, rright, (5, 7))
@@ -514,35 +599,24 @@ class MainWindow(QMainWindow):
         self._pages.addWidget(self._results_page)
 
         # Footer: where outputs go, overall progress, CLEAN / STOP.
-        self._out_label = note()
-        self._out_button = button("Change", self._choose_out_dir)
-        self._out_button.setProperty("flat", True)
-        self._export_label = note()
-        self._export_button = button("Change", self._choose_export)
-        self._engine_label = note()
-        self._engine_button = button("Change", self._choose_engine)
-        self._engine_button.setProperty("flat", True)
-        self._export_button.setProperty("flat", True)
+        self._out_button = Choice("Save to", self._choose_out_dir)
+        self._engine_button = Choice("Cleaning", self._choose_engine)
+        self._export_button = Choice("Export", self._choose_export)
         self._overall = QProgressBar()
         self._overall.setRange(0, 1000)
         self._overall.setTextVisible(False)
-        self._overall.setFixedWidth(220)
+        self._overall.setMinimumWidth(80)
+        self._overall.setMaximumWidth(220)
         self._start = button("Clean all  →", self._start_all, primary=True)
         self._stop = button("Stop", self._stop_all)
         footer = QFrame()
         footer.setProperty("role", "footer")
         footer.setFixedHeight(68)
         bottom = QHBoxLayout(footer)
-        bottom.setContentsMargins(32, 0, 32, 0)
-        bottom.setSpacing(4)
-        bottom.addWidget(self._out_label)
-        bottom.addWidget(self._out_button)
-        bottom.addSpacing(16)
-        bottom.addWidget(self._engine_label)
-        bottom.addWidget(self._engine_button)
-        bottom.addSpacing(16)
-        bottom.addWidget(self._export_label)
-        bottom.addWidget(self._export_button)
+        bottom.setContentsMargins(MARGIN - Choice.PADDING, 0, MARGIN, 0)
+        bottom.setSpacing(8)
+        for choice in (self._out_button, self._engine_button, self._export_button):
+            bottom.addWidget(choice)
         bottom.addStretch(1)
         bottom.addWidget(self._overall)
         bottom.addSpacing(12)
@@ -554,10 +628,15 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(header)
-        layout.addWidget(TensorRTNotice(self._settings))
+        self._notice = Notice()
+        self._notice.changed.connect(self._offer_tensorrt)
+        self._tensorrt = TensorRTNotice(self._settings)
+        layout.addWidget(self._notice)
+        layout.addWidget(self._tensorrt)
         layout.addWidget(self._pages, 1)
         layout.addWidget(footer)
         self.setCentralWidget(central)
+        self._drop_frame = DropFrame(central)
 
     def _build_tray(self) -> None:
         self._tray = QSystemTrayIcon(app_icon(), self)
@@ -588,6 +667,8 @@ class MainWindow(QMainWindow):
         self._frame_wipe.palette_ = palette
         self._frame_wipe.fonts = self._fonts
         self._timeline.palette_ = palette
+        self._sample.palette_ = palette
+        self._sample.fonts = self._fonts
         self._title.set_colours(palette.heading, palette.accent)
         self._logo.name.set_colours(palette.heading, palette.accent)
         self._dot.set_colours(palette.muted, palette.accent)
@@ -602,12 +683,18 @@ class MainWindow(QMainWindow):
     # ----- clips -----
 
     def add_paths(self, paths: Sequence[Path]) -> None:
-        for path in videos_in([Path(p) for p in paths]):
+        found = videos_in([Path(p) for p in paths])
+        if found:
+            self._notice.settle()
+        elif paths:
+            self._nothing_in([Path(p) for p in paths])
+        for path in found:
             key = path.resolve()
             if key in self._clips:
                 continue
             item = QListWidgetItem()
             item.setData(PATH, str(key))
+            item.setToolTip(str(key))
             self._list.addItem(item)
             clip = Clip(key, item)
             clip.take = latest_take(key, self._out_dir())
@@ -620,6 +707,74 @@ class MainWindow(QMainWindow):
         if self._list.count() and not self._list.selectedItems():
             self._list.setCurrentRow(0)
         self._refresh()
+
+    def _offer_tensorrt(self) -> None:
+        """One strip at a time, and only once there are clips: a problem comes first."""
+        self._tensorrt.offer(bool(self._clips) and self._notice.isHidden())
+
+    def _nothing_in(self, paths: Sequence[Path]) -> None:
+        """Say why adding ``paths`` changed nothing."""
+        what = paths[0].name or str(paths[0]) if len(paths) == 1 else "what you added"
+        if any(is_output(p) for p in paths):
+            text = f"{what} was made by AnaHD already. Add the original recording instead."
+        else:
+            text = f"No recordings found in {what}. AnaHD reads {VIDEO_NAMES} files."
+        self._notice.say(text, role="problem")
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+            self._drop_frame.cover()
+
+    def dragLeaveEvent(self, event: QDragLeaveEvent) -> None:
+        self._drop_frame.hide()
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        self._drop_frame.hide()
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+            self.add_paths([Path(url.toLocalFile()) for url in event.mimeData().urls()])
+
+    # ----- help -----
+
+    def _show_help(self) -> None:
+        menu = QMenu(self)
+        for text, act in (
+            ("How to use AnaHD", lambda: webbrowser.open(problems.GUIDE_URL)),
+            ("Look for a newer version", lambda: webbrowser.open(problems.updates_url())),
+            ("Report a problem", self._report),
+            ("Copy details for a report", self._copy_details),
+            ("Suggest an idea", lambda: webbrowser.open(problems.IDEA_URL)),
+        ):
+            menu.addAction(text, act)
+        menu.addSeparator()
+        menu.addAction(f"AnaHD {__version__}").setEnabled(False)
+        corner = self._help_button.rect().bottomLeft()
+        menu.exec(self._help_button.mapToGlobal(corner))
+
+    def _details(self) -> str:
+        cleaning = "Learned" if self._learned() else "Classic"
+        return problems.details(cleaning, self._last_problem)
+
+    def _report(self) -> None:
+        """Opens the browser on a filled-in issue; the user reads it and submits it, or not."""
+        webbrowser.open(problems.report_url(self._details()))
+
+    def _copy_details(self) -> None:
+        QApplication.clipboard().setText(self._details())
+        self._notice.say(
+            "Copied: the version, Windows, graphics card and the last error.", role="caption"
+        )
+
+    def _no_gpu(self, why: str) -> None:
+        self._last_problem = why
+        self._notice.say(
+            problems.sentence(why),
+            "Get NVIDIA's driver" if "driver" in why else "",  # no use for a card too old
+            lambda: webbrowser.open(problems.DRIVER_URL),
+            role="problem",
+            lasting=True,
+        )
 
     def _out_dir(self) -> Path | None:
         value = self._settings.value("out_dir")
@@ -634,18 +789,19 @@ class MainWindow(QMainWindow):
     def _choose_engine(self) -> None:
         if self._runner.busy:
             return
-        menu = QMenu(self)
-        learned = menu.addAction(
-            "Learned (v6): trained on one pilot's camera and DVR; the best look there",
-            lambda: self._set_engine("learned"),
+        self._engine_button.choose(
+            [
+                (
+                    "Learned (v6): trained on one pilot's camera and DVR; the best look there",
+                    lambda: self._set_engine("learned"),
+                ),
+                (
+                    "Classic: hand-made steps, the same on any analog recording",
+                    lambda: self._set_engine("classic"),
+                ),
+            ],
+            current=0 if self._learned() else 1,
         )
-        classic = menu.addAction(
-            "Classic: hand-made steps, the same on any analog recording",
-            lambda: self._set_engine("classic"),
-        )
-        (learned if self._learned() else classic).setCheckable(True)
-        (learned if self._learned() else classic).setChecked(True)
-        menu.exec(self._engine_button.mapToGlobal(self._engine_button.rect().bottomLeft()))
 
     def _set_engine(self, engine: str) -> None:
         self._settings.setValue("engine", engine)
@@ -731,10 +887,18 @@ class MainWindow(QMainWindow):
     def _unreadable(self, path: Path, why: str) -> None:
         clip = self._clips.get(path)
         if clip is not None and clip.state == WAITING:
-            clip.state = FAILED
-            self._set_status(clip, "Can't read", problem="error")
+            clip.state, clip.unreadable = FAILED, True
+            clip.item.setData(DETAILS, file_size(path) or "File moved or deleted")
+            self._set_status(clip, "Can't be read", problem="error")
             clip.item.setToolTip(why)
+            self._note_problem(why)
+            if self._selected() is clip:
+                self._load_clip(clip)
             self._refresh()
+
+    def _note_problem(self, why: str) -> None:
+        self._last_problem = problems.public(why, self._clips)
+        problems.remember(problems.private(why))
 
     def _selected(self) -> Clip | None:
         items = self._list.selectedItems()
@@ -763,21 +927,29 @@ class MainWindow(QMainWindow):
     def _choose_out_dir(self) -> None:
         if self._runner.busy:
             return
-        menu = QMenu(self)
-        menu.addAction("Next to each recording", lambda: self._set_out_dir(None))
-        menu.addAction("Choose a folder...", self._pick_out_dir)
-        menu.exec(self._out_button.mapToGlobal(self._out_button.rect().bottomLeft()))
+        folder = self._out_dir()
+        self._out_button.choose(
+            [
+                ("Next to each recording", lambda: self._set_out_dir(None)),
+                (f"{folder}" if folder else "Choose a folder...", self._pick_out_dir),
+                *([("Choose another folder...", self._pick_out_dir)] if folder else []),
+            ],
+            current=1 if folder else 0,
+        )
 
     def _choose_export(self) -> None:
         if self._runner.busy:
             return
-        menu = QMenu(self)
-        menu.addAction("One file per clip, cut parts removed", lambda: self._set_export("one"))
-        menu.addAction(
-            "Each kept part as its own file (_part1, _part2, ...)",
-            lambda: self._set_export("parts"),
+        self._export_button.choose(
+            [
+                ("One file per clip, cut parts removed", lambda: self._set_export("one")),
+                (
+                    "Each kept part as its own file (_part1, _part2, ...)",
+                    lambda: self._set_export("parts"),
+                ),
+            ],
+            current=1 if self._parts() else 0,
         )
-        menu.exec(self._export_button.mapToGlobal(self._export_button.rect().bottomLeft()))
 
     def _set_export(self, mode: str) -> None:
         self._settings.setValue("export", mode)
@@ -809,7 +981,16 @@ class MainWindow(QMainWindow):
 
     def _load_clip(self, clip: Clip) -> None:
         self._timeline.load(clip.duration, clip.cuts, clip.editable)
-        self._screen.message = "Reading the clip..." if clip.duration <= 0 else ""
+        if clip.unreadable:
+            self._screen.message = "No picture: this file can't be read"
+        else:
+            self._screen.message = "Reading the clip..." if clip.duration <= 0 else ""
+        if self._loaded != clip.path:  # never the last clip's picture under this one's name
+            thumb = clip.item.data(THUMB)  # stands in for the moment the frame takes
+            self._screen.show_image(thumb if isinstance(thumb, QPixmap) else None)
+            self._loaded = clip.path
+        self._preview_state.setText("")
+        self._preview_state.setToolTip("")
         self._last_shown = None
         self._stage.setCurrentWidget(self._screen)
         self._show_still(self._timeline.playhead)
@@ -919,7 +1100,7 @@ class MainWindow(QMainWindow):
         where = (
             f"measured on this PC's {self._settings.value('gpu')}"
             if ratio is not None
-            else "RTX 4070 Ti, 720p recording"
+            else "on an RTX 4070 Ti; yours is measured on the first clean"
         )
         text = f"Estimated speed: about {fps:.0f} fps ({where})"
         self._panel.speed.setText(text + (f"\n{warning}" if warning else ""))
@@ -958,8 +1139,11 @@ class MainWindow(QMainWindow):
         clip = self._selected()
         if clip is not None and clip.path == req.path:
             restyle(self._preview_state, "role", "error")
-            self._preview_state.setText("Preview failed (hover)")
-            self._preview_state.setToolTip(why)
+            self._preview_state.setText("No preview")
+            self._preview_state.setToolTip(problems.explain(why))
+            self._note_problem(why)
+            if not self._notice.lasting:  # the strip above already says it for every clip
+                self._notice.say(f"No preview: {problems.explain(why)}", role="problem")
 
     def _still(self, still: Still) -> None:
         clip = self._selected()
@@ -1023,7 +1207,9 @@ class MainWindow(QMainWindow):
         clip = self._selected()
         cuts = self._timeline.cuts
         if index is None or clip is None or not clip.editable or index >= len(cuts):
-            self._editor.show_cut(None, 0, (0.0, 0.0), 60.0)
+            self._editor.show_cut(None, len(cuts), (0.0, 0.0), 60.0)
+            if clip is None or not clip.editable or clip.duration <= 0:
+                self._editor.hint.setText("")  # nothing to cut now
         else:
             self._editor.show_cut(index, len(cuts), cuts[index], clip.fps)
 
@@ -1102,8 +1288,10 @@ class MainWindow(QMainWindow):
         cleaning is chosen."""
         clip = self._selected()
         text = clip.hint if clip is not None and self._learned() else ""
-        if clip is not None and clip.state == FAILED:
-            text = clip.item.toolTip()
+        failed = clip is not None and clip.state == FAILED
+        if clip is not None and failed:
+            text = problems.explain(clip.item.toolTip())
+        restyle(self._hint, "role", "problem" if failed else "caption")
         self._hint.setText(text)
         self._hint.setVisible(bool(text))
 
@@ -1143,10 +1331,10 @@ class MainWindow(QMainWindow):
 
     def _start_all(self) -> None:
         self._stop_playing()
-        self._batch = [c for c in self._ordered() if c.state in (WAITING, FAILED) and not c.skip]
+        self._batch = [c for c in self._ordered() if self._to_do(c)]
         for clip in self._batch:
             clip.state = QUEUED
-            clip.item.setToolTip("")
+            clip.item.setToolTip(str(clip.path))
             self._set_status(clip, "Queued")
         self._began = time.monotonic()
         self._next()  # the GPU is busy from here: no preview is asked for below
@@ -1156,6 +1344,11 @@ class MainWindow(QMainWindow):
             selected = self._selected()
             if selected is not None:
                 self._load_clip(selected)
+
+    @staticmethod
+    def _to_do(clip: Clip) -> bool:
+        """Whether Clean cleans it: a file that can't be read would only fail again."""
+        return clip.state in (WAITING, FAILED) and not clip.skip and not clip.unreadable
 
     def _ordered(self) -> list[Clip]:
         rows = (self._list.item(i) for i in range(self._list.count()))
@@ -1258,6 +1451,7 @@ class MainWindow(QMainWindow):
             clip.state = FAILED
             self._set_status(clip, "Failed", problem="error")
             clip.item.setToolTip(message)
+            self._note_problem(message)
         self._live.pop(path, None)
         self._next()
         if clip is not None and self._selected() is clip:
@@ -1424,7 +1618,7 @@ class MainWindow(QMainWindow):
         restyle(self._step_clips, "state", "on" if self._page == CLIPS_PAGE else "off")
         restyle(self._step_results, "state", "on" if self._page == RESULTS_PAGE else "off")
         self._step_results.setEnabled(bool(self._done_clips()))
-        todo = [c for c in self._clips.values() if c.state in (WAITING, FAILED) and not c.skip]
+        todo = [c for c in self._clips.values() if self._to_do(c)]
         self._start.setEnabled(bool(todo) and not busy)
         self._start.setText(
             f"Clean {len(todo)} clip{'s' if len(todo) != 1 else ''}  →" if todo else "Clean  →"
@@ -1434,18 +1628,10 @@ class MainWindow(QMainWindow):
         self._export_button.setEnabled(not busy)
         self._engine_button.setEnabled(not busy)
         self._panel.setEnabled(not busy)  # what a clip gets is fixed when CLEAN starts
-        self._engine_label.setText(
-            "Cleaning: Learned (v6)" if self._learned() else "Cleaning: Classic"
-        )
-        self._export_label.setText(
-            "Export: each kept part as its own file"
-            if self._parts()
-            else "Export: one file per clip"
-        )
-        out_dir = self._out_dir()
-        self._out_label.setText(
-            f"Output: {out_dir}" if out_dir else "Output: next to each recording (AnaHD_<name>.mp4)"
-        )
+        self._engine_button.set_value("Learned" if self._learned() else "Classic")
+        self._export_button.set_value("Each kept part" if self._parts() else "One file per clip")
+        self._out_button.set_value(str(self._out_dir() or "Next to each recording"))
+        self._offer_tensorrt()
         self._refresh_result_buttons()
         self._update_cut_controls()
         self._show_hint()
@@ -1465,10 +1651,10 @@ class MainWindow(QMainWindow):
             ]
             share = sum(parts) / len(parts)
             index = next((i for i, c in enumerate(self._batch) if c.state == CLEANING), 0)
-            text = f"Cleaning {index + 1} of {len(self._batch)}   {share:.0%}"
+            text = f"Cleaning {index + 1} of {len(self._batch)}  {share:.0%}"
             finish = self._finish_time()
             if finish:
-                text += f"   done about {finish}"
+                text += f"  done at ~{finish}"
             self._overall.setValue(round(share * 1000))
             self._overall.setVisible(True)
             self._header_status.setText(text)
@@ -1483,6 +1669,7 @@ class MainWindow(QMainWindow):
             self._tray.setToolTip("AnaHD")
             self._taskbar.clear()
             self._live_row.setVisible(False)  # nothing is being cleaned
+        self._dot.setVisible(bool(self._clips))  # with no status beside it, it says nothing
         self._update_heading()
         self._list.viewport().update()
 
@@ -1580,6 +1767,7 @@ class MainWindow(QMainWindow):
 
     def _shutdown(self) -> None:
         self._previewer.stop()
+        self._gpu_check.wait()
         self._stop_playing()
         self._runner.stop()
         self._reader.stop()
@@ -1639,9 +1827,17 @@ class SideButtons(QObject):
             self._window._go(RESULTS_PAGE)  # stays put unless a clip is done
 
 
+def _log_crash(kind: type[BaseException], exc: BaseException, trace: TracebackType | None) -> None:
+    """The installed app has no console: an unexpected error goes to the log instead."""
+    problems.remember("".join(traceback.format_exception(kind, exc, trace)))
+    if sys.stderr is not None:
+        sys.__excepthook__(kind, exc, trace)
+
+
 def run(argv: Sequence[str]) -> int:
     bundle.setup()
     taskbar.set_identity()
+    sys.excepthook = _log_crash
     app = QApplication(list(argv))
     app.setApplicationName("AnaHD")
     app.setApplicationDisplayName("AnaHD")

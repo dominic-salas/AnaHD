@@ -48,6 +48,11 @@ ChangesAssociations=yes
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut (drop recordings on it)"; GroupDescription: "Shortcuts:"
 
+; An update replaces the program's own libraries instead of adding to them: versions differ
+; in which files they have, and the ones no longer used would stay behind (50 MB and more).
+[InstallDelete]
+Type: filesandordirs; Name: "{app}\_internal"
+
 [Files]
 Source: "..\dist\AnaHD\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import json
 import math
+import re
 import shutil
 import subprocess
 import sys
@@ -90,6 +91,17 @@ def require(tool: str) -> str:
     return path
 
 
+def ffmpeg_words(stderr: str, path: Path) -> str:
+    """FFmpeg's complaint about ``path`` in one line, without memory addresses or the path
+    that every line repeats."""
+    lines: list[str] = []
+    for line in stderr.replace(f"{path}: ", "").splitlines():
+        line = re.sub(r"^\[[^\]]* @ [0-9a-fx]+\]\s*", "", line.strip())
+        if line and line not in lines:
+            lines.append(line)
+    return "; ".join(lines) or "nothing"
+
+
 def probe(path: Path) -> VideoInfo:
     out = subprocess.run(
         [
@@ -105,16 +117,20 @@ def probe(path: Path) -> VideoInfo:
             str(path),
         ],
         capture_output=True,
-        text=True,
+        encoding="utf-8",  # not Windows' own: file names come back in it
+        errors="replace",
         check=False,
         creationflags=NO_WINDOW,
     )
     if out.returncode != 0:
-        raise MediaError(f"ffprobe could not read {path}: {out.stderr.strip()}")
+        raise MediaError(
+            f"{path.name} can't be read as a video. It may be damaged, not fully copied, or cut "
+            f"off when the DVR lost power. FFmpeg said: {ffmpeg_words(out.stderr, path)}"
+        )
     data = json.loads(out.stdout)
     streams = data.get("streams") or []
     if not streams:
-        raise MediaError(f"{path} has no video stream")
+        raise MediaError(f"{path.name} has no picture in it (no video stream)")
     stream = streams[0]
     # Any format FFmpeg decodes is fine: frames are always read as 8-bit 4:2:0 (older
     # analog DVRs record MJPEG in 4:2:2, for one). yuvj* is full range.
@@ -396,7 +412,8 @@ def count_frames(path: Path) -> int:
             str(path),
         ],
         capture_output=True,
-        text=True,
+        encoding="utf-8",  # not Windows' own: file names come back in it
+        errors="replace",
         check=False,
         creationflags=NO_WINDOW,
     )
@@ -446,7 +463,8 @@ def sound_clock(path: Path) -> Clock | None:
             str(path),
         ],
         capture_output=True,
-        text=True,
+        encoding="utf-8",  # not Windows' own: file names come back in it
+        errors="replace",
         check=False,
         creationflags=NO_WINDOW,
     )
@@ -505,6 +523,8 @@ def add_audio(video: Path, src: Path, spans: list[AudioSpan], out: Path) -> None
     cmd += ["-copyts", "-i", str(src)]
     cmd += ["-filter_complex", ";".join(graph), "-map", "0:v:0", "-map", "[aout]"]
     cmd += ["-c:v", "copy", *AUDIO_ARGS, "-movflags", "+faststart", "-y", str(out)]
-    run = subprocess.run(cmd, capture_output=True, text=True, creationflags=NO_WINDOW)
+    run = subprocess.run(
+        cmd, capture_output=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW
+    )
     if run.returncode != 0:
         raise MediaError(f"could not add the recording's sound: {run.stderr.strip()}")

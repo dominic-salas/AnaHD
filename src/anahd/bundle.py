@@ -13,6 +13,13 @@ def root() -> Path | None:
     return Path(sys.executable).parent if getattr(sys, "frozen", False) else None
 
 
+def from_store() -> bool:
+    """Whether this is the Microsoft Store's copy: Windows keeps those in a WindowsApps
+    folder nobody can write to, and the Store updates them."""
+    base = root()
+    return base is not None and any(part.lower() == "windowsapps" for part in base.parts)
+
+
 def models() -> Path | None:
     base = root()
     return base / "models" if base is not None else None
