@@ -179,6 +179,22 @@ def test_an_island_in_a_frame_of_noise_is_not_trusted() -> None:
     assert not repair._grown(half)[:, repair.b.nx // 2 + 2 :].any()
 
 
+def test_a_mere_doubt_in_a_clean_frame_changes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    given, _, repair = _run(_clean(5))
+    shape = (repair.b.ny, repair.b.nx)
+    first, second = torch.zeros(shape), torch.zeros(shape)
+    first[4, 4] = 0.6  # a doubt on its own: a fine edge that shook
+    first[4, 9], first[4, 10], first[4, 11] = 0.95, 0.5, 0.01  # noise, and what is next to it
+    first[9, 4] = 0.95  # cleared by the second look
+    second[4, 4] = second[4, 9] = second[4, 10] = second[9, 12] = 0.9
+    planes = (given[2].y, given[2].u, given[2].v)
+    monkeypatch.setattr(repair, "_estimate", lambda *a, **k: (planes, second > 0.25, second))
+    h = sp._Held(given[2], 2, torch.zeros(repair.b.ny, 1, dtype=torch.bool))
+    h.chance, h.flow = first, torch.zeros(4, 2, H, W)
+    _, bad = repair._rebuild_little(h, first > 0.25)
+    assert bad.nonzero().tolist() == [[4, 9], [4, 10]]
+
+
 def test_where_text_flashes_the_picture_is_not_smeared() -> None:
     """The mask covers wherever OSD is ever drawn; while none is, the scene is lent there."""
     frames = _clean(9)
