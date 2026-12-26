@@ -1201,6 +1201,8 @@ class MainWindow(QMainWindow):
         self._etas.pop(clip.path, None)
         self._set_status(clip, "Starting...", 0.0)
         clip.params, clip.learned = self._panel.params(), self._learned()
+        digital = self._digital(clip)
+        route = () if digital is None else (digital,)
         self._runner.start(
             clip.path,
             self._target(clip),
@@ -1208,7 +1210,7 @@ class MainWindow(QMainWindow):
             len(targets) > 1,
             self._learned(),
             clip.params.to_dict(),
-            self._digital(clip),
+            *route,
         )
         if ended is not None and self._selected() is ended:
             self._select(clip)  # the user was watching: follow the batch
