@@ -37,6 +37,7 @@ from anahd.gpu.breakup import (
     row_mask,
     slots,
     trimmed_mean,
+    untwist,
 )
 from anahd.gpu.device import cuda_device
 from anahd.gpu.engine import compile_available, compile_is_warm, set_build_notice
@@ -562,10 +563,12 @@ class Cleaner:
         self._stats[:5] += torch.stack(
             [(n > 0).long(), n, rebuild.long(), left.long(), lost.long()]
         )
+        agree, trust = self._trust(cfg, a)
+        cu, cv = self._untwist(cfg, cu, cv, a, trust)
         if rows:
             cy, cu, cv = self._replace_rows(cy, cu, cv, a, row_mask(flags, cfg))
-        cu, cv = self._restore_colour(cu, cv, a, coloured)
-        cy, cu, cv, share = self._repair_pixels(cfg, cy, cu, cv, a)
+        cu, cv = self._restore_colour(cy, cu, cv, a, coloured)
+        cy, cu, cv, share = self._repair_pixels(cfg, cy, cu, cv, a, agree, trust)
         self._stats[5] += (share > 0.01).long()
         return cy, cu, cv, a.flow, a.y, a.u, a.v, a.valid, a.blur
 
@@ -602,6 +605,14 @@ class Cleaner:
         support = (agree * seen).sum(0) / seen.sum(0).clamp_min(1e-6)
         return agree, ((support - cfg.trust_low) / (cfg.trust_high - cfg.trust_low)).clamp(0, 1)
 
+    def _untwist(
+        self, cfg: BreakupConfig, cu: Tensor, cv: Tensor, a: Aligned, trust: Tensor
+    ) -> tuple[Tensor, Tensor]:
+        """The centre's chroma with hue twists undone (see :func:`breakup.untwist`)."""
+        sel = self._slots(a)
+        w = ops.area_half(trust) * self.keep_half
+        return untwist(cu, cv, trimmed_mean(a.u[sel]), trimmed_mean(a.v[sel]), w, cfg)
+
     def _replace_rows(
         self, cy: Tensor, cu: Tensor, cv: Tensor, a: Aligned, m: Tensor
     ) -> tuple[Tensor, Tensor, Tensor]:
@@ -631,7 +642,14 @@ class Cleaner:
         return cy, cu, cv
 
     def _repair_pixels(
-        self, cfg: BreakupConfig, cy: Tensor, cu: Tensor, cv: Tensor, a: Aligned
+        self,
+        cfg: BreakupConfig,
+        cy: Tensor,
+        cu: Tensor,
+        cv: Tensor,
+        a: Aligned,
+        agree: Tensor,
+        trust: Tensor,
     ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
         """Replace pixels of colour snow and sparkle, wherever they are: each from the
         neighbours that are clean at that spot (or a smoothed centre when none is)."""
@@ -649,7 +667,6 @@ class Cleaner:
         # neighbours agree on rather than as fine detail.
         dev = (cu - trimmed_mean(a.u)).abs() + (cv - trimmed_mean(a.v)).abs()
         m = torch.maximum(m, ((dev - cfg.blotch) / cfg.pixel_soft).clamp(0.0, 1.0) * (floor < 1e3))
-        agree, trust = self._trust(cfg, a)
         m = ops.box_mean(ops.dilate3(m), 3) * self.keep_half * ops.area_half(trust)
         share = m.mean()  # OSD fringes are not snow, hence keep_half
 
@@ -710,13 +727,18 @@ class Cleaner:
         return cy, out[0], out[1], share
 
     def _restore_colour(
-        self, cu: Tensor, cv: Tensor, a: Aligned, coloured: Tensor
+        self, cy: Tensor, cu: Tensor, cv: Tensor, a: Aligned, coloured: Tensor
     ) -> tuple[Tensor, Tensor]:
+        """The colour of a frame that lost it, from the neighbours that kept theirs. The luma
+        is intact, so a neighbour counts where it shows the same thing: thin bars at the edge,
+        where the flow slips, do not take the ground's colour from the others."""
+        diff = (a.blur - ops.gaussian(cy, 1.2, size=(5, 5))).abs()
+        same = 0.02 + 1.0 / (1.0 + (diff / self.cfg.match_sigma) ** 4)
         use = self._distinct(a) * coloured.float()
         w = ops.area_half(a.valid) * a.dist * use[:, None, None]
-        total = w.sum(0)
-        ok = (total > 0.05).float() * self.keep_half
-        total = total.clamp_min(1e-6)
+        ok = (w.sum(0) > 0.05).float() * self.keep_half
+        w = w * ops.area_half(same)
+        total = w.sum(0).clamp_min(1e-6)
         cu = cu + ((w * a.u).sum(0) / total - cu) * ok
         cv = cv + ((w * a.v).sum(0) / total - cv) * ok
         return cu, cv

@@ -30,6 +30,10 @@
 - **Tidier controls.** The steps stay centred, the footer's choices are single buttons with the
   present choice ticked, and Reset and the estimated speed stay in sight while the settings
   scroll. The TensorRT offer waits until there are clips.
+- **True colours through breakup.** A weak signal turns the hue of whole rows: blue comes out
+  green, yellow red. Thin and fast things near the camera kept that wrong colour. The turn is now
+  measured on the parts of the row that can be followed and undone across all of it. When a
+  frame loses its colour entirely, thin bars near the edges no longer come back pale.
 - **Updating removes the old version's libraries.** Earlier installers left some behind.
 
 ## 0.2.2 (2026-12-25)
