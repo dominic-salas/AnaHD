@@ -1,8 +1,8 @@
 # Releasing AnaHD
 
-The installer is built on GitHub's Windows runner by `.github/workflows/release.yml`
-when a version tag is pushed; it ends as a **draft** release, published by hand after a
-check. Nothing in this needs a local GPU.
+GitHub Actions is turned off for this repository, so pushing a tag builds nothing and pull
+requests get no checks. The tests and the installer are run on a Windows PC, and the release
+is made by hand. The full tests need an NVIDIA GPU; building the installer does not.
 
 ## Once per model: the model release
 
@@ -27,25 +27,54 @@ download it from a release, checked against `MODEL_SHA256` in `src/anahd/model/w
 ## Each version
 
 1. Set the version in `pyproject.toml` and `src/anahd/__init__.py` (they must match the tag).
-2. Write `docs/release-notes/v<version>.md` (the release text; the workflow adds the
-   installer's SHA-256) and add the version to `CHANGELOG.md`.
-3. Run the full tests on a GPU machine: `uv run pytest`.
-4. Tag and push: `git tag v<version> && git push origin v<version>`.
-5. The workflow (about an hour) builds and checks the installer, fails if it is 2 GiB or
-   larger (GitHub's limit for a release file), and creates the draft release.
-6. Download the installer from the draft, install it, clean a clip, then publish the
-   release.
+2. Write `docs/release-notes/v<version>.md` (the release text) and add the version to
+   `CHANGELOG.md`.
+3. Run the checks in [CONTRIBUTING.md](../CONTRIBUTING.md) on a GPU machine, with the whole
+   test suite: `uv run pytest`.
+4. Merge to `main`, then build the installer from that commit (below).
+5. Install it, over the previous version if you can, and clean a short clip.
+6. Tag the commit and push the tag: `git tag v<version> && git push origin v<version>`.
+7. Make a draft release with the installer and its checksum, using a copy of the release
+   notes with the line from `SHA256SUMS.txt` added at the end:
 
-To build an installer without releasing, run the workflow by hand (Actions > Release >
-Run workflow): the installer is then a workflow artifact for 7 days.
+   ```
+   gh release create v<version> dist/AnaHD-<version>-setup.exe dist/SHA256SUMS.txt --verify-tag --draft --title "AnaHD <version>" --notes-file notes.md
+   ```
+8. Read the draft on GitHub, then publish it.
 
-## Locally
+## Building the installer
+
+You need Windows, [uv](https://docs.astral.sh/uv/), [Inno Setup 6](https://jrsoftware.org/isinfo.php)
+and an FFmpeg 9.0 GPL shared build for Windows, unpacked (the `win64-gpl-shared-9.0` zip from
+[FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases)). In PowerShell,
+from a clean checkout:
 
 ```
-uv sync --extra app --group build
-uv run python scripts/build_windows.py --ffmpeg <ffmpeg bin folder>
+uv sync --locked --extra app --group build
+uv run --no-sync python scripts/third_party.py --check
+uv run --no-sync python -c "from anahd.model.weights import resolve; print(resolve())"
+uv run --no-sync python scripts/build_windows.py --ffmpeg <ffmpeg bin folder>
 iscc /DAppVersion=<version> packaging\installer.iss
 ```
 
-The installer lands in `dist\`. The repository must be public for anyone to download a
-release.
+If the FFmpeg version (`ffmpeg -version`) is not the one `THIRD_PARTY_LICENSES.md` names, update
+the FFmpeg notice in `scripts/third_party.py` and run that script first. The third line
+downloads the model if it is not cached yet. `iscc` is in Inno Setup's install folder.
+
+The installer lands in `dist\`; it must be under 2 GiB, GitHub's limit for a release file.
+Then write its checksum:
+
+```
+$setup = "AnaHD-<version>-setup.exe"
+$hash = (Get-FileHash "dist\$setup" -Algorithm SHA256).Hash.ToLower()
+"$hash *$setup" | Set-Content dist\SHA256SUMS.txt -Encoding ascii
+```
+
+The repository must be public for anyone to download a release.
+
+## If GitHub Actions is turned on again
+
+`.github/workflows/release.yml` builds the installer on GitHub when a version tag is pushed
+and makes the draft release itself. Skip the local build and step 7, and test the installer
+from the draft before publishing. Running it by hand (Actions > Release > Run workflow) gives
+the installer as a workflow artifact for 7 days, without a release.
