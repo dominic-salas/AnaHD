@@ -1180,9 +1180,9 @@ def enhance(
     params = opts.remaster
     if gcfg.digital is None:
         gcfg = replace(gcfg, digital=judge(info, meas).hdzero)
-    overlay = meas.osd  # before the digital path sets it aside
     if gcfg.digital:
         gcfg = digital.config(gcfg)
+        overlay = digital.strokes(meas)  # before it is set aside
         meas, params = digital.without_overlay(meas), digital.params_for(params)
         opts = replace(opts, clean=replace(opts.clean, radius=0))  # no neighbours are used
     gcfg = _with_speedups(gcfg, info, opts)

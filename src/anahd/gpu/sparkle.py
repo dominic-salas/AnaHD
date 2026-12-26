@@ -190,6 +190,7 @@ class SparkleConfig:
     wary_from: float = 0.1
     again: float = 0.03  # share of bad blocks from which motion is followed a second time
     lost: float = 0.45  # share from which the frame's own motion is not trusted at all
+    amidst: float = 0.4  # ... and in it, of the blocks around one from which it is bad too
     around: int = 6  # how far to either side a badly damaged frame looks for its sources
     reach: int = 45  # how far ahead a good frame is looked for when frames are lost
     still: float = 0.08  # px: a neighbour with less motion than this may be a repeat
@@ -198,6 +199,7 @@ class SparkleConfig:
     match_sigma: float = 10.0  # difference from the sources' consensus halving a weight
     second_hand: float = 0.02  # weight of a rebuilt block as a source, next to a recorded one
     stray: float = 8.0  # px: motion this far off the camera's own is halved towards it
+    text: float = 12.0  # OSD changes less than this from one frame to the next
     overlay: float = 20.0  # a pixel this close to its neighbours, unmoved, is OSD: kept
 
 
@@ -209,6 +211,7 @@ class Frame:
     u: Tensor
     v: Tensor
     motion: Any = None  # what the flow keeps of this frame
+    text: Tensor | None = None  # (h, w) 1 where OSD is drawn in this very frame
 
 
 @dataclass
@@ -269,7 +272,9 @@ class SparkleRepair:
     def push(self, f: Frame) -> Iterator[Frame]:
         self.held[self.count] = _Held(f, self.count)
         if self.count:
-            self.held[self.count].stale = self._unchanged(f, self.held[self.count - 1].raw)
+            last = self.held[self.count - 1].raw
+            self.held[self.count].stale = self._unchanged(f, last)
+            self._note_text(last, f)
         self.count += 1
         yield from self._advance(end=False)
 
@@ -385,6 +390,15 @@ class SparkleRepair:
         x = self.b.measure(raw.y, raw.u, raw.v, *(w[idx] for w in warped))
         return torch.sigmoid(self.net(x[None]))[0], near, flow, frames
 
+    def _note_text(self, last: Frame, f: Frame) -> None:
+        """Where OSD is drawn in two frames that follow each other: what of the places where
+        the recording ever shows any is the same in both. Elsewhere the scene shows through,
+        and a frame can lend it to others."""
+        same = ((f.y - last.y).abs() < self.cfg.text).float() * self.osd_near
+        text = ops.dilate((ops.box_mean(same, 3) > 0.5).float(), 2) * self.osd_near
+        last.text = text if last.text is None else torch.maximum(last.text, text)
+        f.text = text
+
     def _unchanged(self, f: Frame, last: Frame) -> Tensor:
         """Blocks that show what they showed one frame earlier. What does not arrive in time
         the goggles leave as it was, sparkles and all, so there the two frames are one and
@@ -473,6 +487,8 @@ class SparkleRepair:
             h.share = float(h.bad.float().mean())
             if h.share >= self.cfg.lost and not last:
                 h.bad, h.share = first | h.bad, max(h.share, float(first.float().mean()))
+                # What looks fine in the midst of the damage is not to be trusted either.
+                h.bad = h.bad | (ops.box_mean(h.bad.float(), 5) > self.cfg.amidst)
                 return whole, True
         return est, False
 
@@ -518,37 +534,27 @@ class SparkleRepair:
         """The OSD over the damage: the goggles draw it after decoding, so it is never damaged
         itself. It is where the recorded frames before and after show the same without
         following the motion. Returned: where, what it looks like (taken from those frames,
-        where colour is not mixed with the damage's), and where its colour is known."""
-        c = h.raw
-
-        def same(f: Frame) -> Tensor:
-            tint = torch.maximum((c.u - f.u).abs(), (c.v - f.v).abs())
-            tint = F.interpolate(tint[None, None], scale_factor=2)[0, 0]
-            # Colour is at half size: around a thin stroke it is partly the damage's.
-            return torch.maximum((c.y - f.y).abs(), tint / 3) < self.cfg.overlay
-
+        where its colour is not mixed with the damage's), and where that colour is known."""
         # On both sides: a repeated frame shows the same damage, but only on one.
         before = [self.held[n] for n in (h.n - 1, h.n - 2) if n in self.held]
         after = [self.held[n] for n in (h.n + 1, h.n + 2) if n in self.held]
         if not before or not after:
             return None
-        still = torch.stack([same(o.raw) for o in before]).any(0)
-        still &= torch.stack([same(o.raw) for o in after]).any(0)
-        # A stroke is more than a pixel; a chance match in the noise is not.
-        whole = ops.box_mean(still.float() * self.osd_near, 3) > 0.4
         near = before + after
-        good = torch.stack(
-            [torch.ones_like(self.b.share) if o.bad is None else 1.0 - o.bad.float() for o in near]
-        )
-        good_c = torch.stack([self.b.paint(g)[::2, ::2] for g in good])
+        ys = torch.stack([o.raw.y for o in near])
+        same = ((ys - h.raw.y).abs() < self.cfg.overlay).float()
+        still = (same[: len(before)].amax(0) * same[len(before) :].amax(0)) * self.osd_near
+        # A stroke is more than a pixel; a chance match in the noise is not.
+        where = (ops.box_mean(still, 3) > 0.4).float() * still
+        y = (ys * same).sum(0) / same.sum(0).clamp_min(1.0)
+        good = [torch.ones_like(self.b.share) if o.bad is None else ~o.bad for o in near]
+        good_c = self.b.paint(torch.stack([g.float() for g in good]))[:, ::2, ::2]
         total = good_c.sum(0)
         u, v = (
-            (torch.stack([getattr(o.raw, k) for o in near]) * good_c).sum(0) / total.clamp_min(1)
-            for k in ("u", "v")
+            (torch.stack(p) * good_c).sum(0) / total.clamp_min(1.0)
+            for p in ([o.raw.u for o in near], [o.raw.v for o in near])
         )
-        y = torch.stack([o.raw.y for o in near]).median(0).values
-        y = torch.where((y - c.y).abs() < self.cfg.overlay, y, c.y)
-        return whole.float() * self.osd_near, (y, u, v), total > 0
+        return where, (y, u, v), total > 0
 
     def _bridge(self, h: _Held, b: int | None) -> list[tuple[Frame, Tensor, Tensor, float]]:
         """Sources for a frame that cannot be trusted: the last finished frame and frame
@@ -679,10 +685,10 @@ class SparkleRepair:
         counts less, and a finished frame's rebuilt blocks count only where no recorded one
         is good. Returns the planes, the warped sources and where each is good."""
         flow = torch.stack([f for _, _, f, _ in srcs]) * (1.0 - self.rim)
-        wy, wu, wv, seen = self._warp(
-            flow, [f for f, _, _, _ in srcs], (1.0 - self.osd_near) * (1.0 - self.rim)
-        )
-        seen = torch.where(self.rim > 0, 1.0 - self.osd_near, seen)
+        text = torch.stack([self.osd_near if f.text is None else f.text for f, _, _, _ in srcs])
+        shown = (1.0 - text) * (1.0 - self.rim)
+        wy, wu, wv, seen = self._warp(flow, [f for f, _, _, _ in srcs], shown[:, None])
+        seen = torch.where(self.rim > 0, 1.0 - text, seen)
         bad = F.grid_sample(
             torch.stack([self._soft(b) for _, b, _, _ in srcs])[:, None],
             _norm(self.grid + flow),
@@ -771,6 +777,7 @@ class SparkleRepair:
             (f.y + (y - f.y) * m).clamp(0, 255),
             (f.u + (u - f.u) * mc).clamp(0, 255),
             (f.v + (v - f.v) * mc).clamp(0, 255),
+            text=f.text,
         )
 
 

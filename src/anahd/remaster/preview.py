@@ -102,8 +102,9 @@ def _clip(cache: PreviewCache, path: Path, learned: bool, as_digital: bool | Non
         fps = int(num) / int(den or 1)
         gcfg = GpuConfig(repair=True, learned=weights.resolve(None) if learned else None)
         hdzero = judge(info, meas).hdzero if as_digital is None else as_digital
-        clean, overlay = Options().clean, meas.osd
+        clean, overlay = Options().clean, None
         if hdzero:
+            overlay = digital.strokes(meas)
             gcfg, meas = digital.config(gcfg), digital.without_overlay(meas)
             clean = replace(clean, radius=0)
         cleaner = Cleaner(

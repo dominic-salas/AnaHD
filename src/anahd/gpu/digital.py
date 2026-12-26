@@ -13,6 +13,7 @@ from collections.abc import Iterator
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
+import cv2
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -22,6 +23,7 @@ from anahd.gpu import ops
 from anahd.gpu.flow import Flow
 from anahd.gpu.sparkle import Blocks, Frame, SparkleRepair, block_size, load_net
 from anahd.media import Crop, VideoInfo
+from anahd.picture import BoolMask
 from anahd.pipeline import Measured
 from anahd.remaster.params import RemasterParams
 
@@ -45,8 +47,27 @@ def _corner(crop: Crop, info: VideoInfo) -> tuple[float, float]:
     return (crop.x - left) * scale, crop.y * scale
 
 
+def strokes(meas: Measured) -> BoolMask:
+    """The OSD's own strokes, which the sparkle repair works around. ``meas.osd`` takes in
+    the ground between them (analog noise there would show); here that ground is judged and
+    repaired like the rest, and no block may disappear under the mask."""
+    if not meas.osd.any() or len(meas.samples) < 2:
+        return meas.osd
+    stack = np.stack(meas.samples)
+    median = np.median(stack, axis=0).astype(np.uint8)
+    still = (np.abs(stack.astype(np.int16) - median) < 14).mean(axis=0) > 0.6
+    edge = cv2.morphologyEx(median, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8)) > 50
+    square = np.ones((5, 5), np.uint8)
+    outlined = np.zeros(median.shape, np.float32)
+    for y in meas.samples:  # bright with a dark outline, as the OSD fonts are drawn
+        outlined += (y >= 200) & (np.asarray(cv2.erode(y, square)) < 60)
+    mask = ((still & edge) | (outlined / len(stack) > 0.15)) & meas.osd
+    return np.asarray(cv2.dilate(mask.astype(np.uint8), square), dtype=bool)
+
+
 def sparkle_repair(cleaner: Cleaner, crop: Crop, osd: np.ndarray, fps: float) -> SparkleRepair:
-    """The breakup repair for one recording, following motion as the analog path does."""
+    """The breakup repair for one recording, following motion as the analog path does.
+    ``osd``: its strokes (:func:`strokes`)."""
     dev, w, h = cleaner.dev, crop.width, crop.height
     keep = torch.from_numpy(1.0 - np.ascontiguousarray(osd).astype(np.float32)).to(dev)
     size = block_size(cleaner.info.height, fps) * h / (crop.src_height or h)
