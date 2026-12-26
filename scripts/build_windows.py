@@ -193,8 +193,12 @@ def main() -> int:
     build.mkdir(parents=True)
     icon = build / "anahd.ico"
     write_icon(icon)
-    fonts = (ROOT / "src" / "anahd" / "app" / "fonts", "anahd/app/fonts")
-    app = pyinstaller(build, args.out, APP_NAME, "anahd.app", icon, windowed=True, data=(fonts,))
+    package = ROOT / "src" / "anahd"
+    data = (
+        (package / "app" / "fonts", "anahd/app/fonts"),
+        (package / "gpu" / "sparkle.pt", "anahd/gpu"),  # finds HDZero breakup
+    )
+    app = pyinstaller(build, args.out, APP_NAME, "anahd.app", icon, windowed=True, data=data)
     # The command-line tool, in the same folder: its own small exe, the app's libraries.
     cli = pyinstaller(build, build / "cli", CLI_NAME, "anahd.cli", icon, windowed=False)
     shutil.copy2(cli / f"{CLI_NAME}.exe", app / f"{CLI_NAME}.exe")

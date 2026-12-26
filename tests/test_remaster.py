@@ -44,6 +44,8 @@ APPROVED = {  # the look approved 2026-10-21, on by default
     "osd_redraw_live": False,
     "osd_font_path": "",
     "osd_cli_path": "",
+    # Added since. For HDZero recordings only: no part of the analog look.
+    "sparkle_repair": True,
 }
 
 

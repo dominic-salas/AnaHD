@@ -170,7 +170,15 @@ AnaHD was built for my own flying. The recordings it was developed and tested on
 
 **The digital check assumes a burned-in OSD.** If you fly analog with the OSD off, every
 clip will be flagged as digital: use **Include anyway**. If your digital system burns its
-OSD into the recording, those clips will not be flagged and will be cleaned like any other.
+OSD into the recording, those clips will not be flagged and will be cleaned like any other
+(HDZero recordings are the exception, see below).
+
+**HDZero recordings** are recognised by their frame rate, picture size or detail, and get a
+mode of their own: the "sparkles" (coloured blocks and bands) of a weak link are rebuilt from
+the frames around them, and the video is upscaled; nothing made for analog video is applied.
+**Remove breakup sparkles**, in the HDZero settings, switches the repair off. Where a whole
+stretch of frames was lost, what you see there is an estimate from the frames before and
+after it. Made on 720p, 90 fps goggle recordings; other HDZero modes are not tested.
 
 ## Known limitations
 
