@@ -174,7 +174,7 @@ class SparkleNet(nn.Module):
 
 
 def load_net(device: torch.device) -> SparkleNet:
-    """The trained detector, shipped with the program. It learned from good stretches of 14
+    """The trained detector, shipped with the program. It learned from good stretches of 18
     HDZero recordings with real noise blocks, cut out of a lost frame, put into them."""
     net = SparkleNet()
     net.load_state_dict(torch.load(WEIGHTS, map_location="cpu", weights_only=True))

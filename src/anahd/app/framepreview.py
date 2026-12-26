@@ -31,10 +31,17 @@ class Request:
     seconds: float
     params: RemasterParams
     learned: bool
+    digital: bool | None = None  # an HDZero recording; None: decided from the recording
 
     @property
     def key(self) -> tuple[object, ...]:
-        return (self.path, round(self.seconds, 3), self.params.to_json(), self.learned)
+        return (
+            self.path,
+            round(self.seconds, 3),
+            self.params.to_json(),
+            self.learned,
+            self.digital,
+        )
 
 
 @dataclass(frozen=True)
@@ -97,7 +104,10 @@ class FramePreviewer(QThread):
 
                 if cache is None:
                     cache = PreviewCache(stop=lambda: self._stop)
-                pv = preview_frame(req.path, req.seconds, req.params, cache, learned=req.learned)
+                pv = preview_frame(
+                    req.path, req.seconds, req.params, cache,
+                    learned=req.learned, digital=req.digital,
+                )  # fmt: skip
                 shown = Shown(req, to_qimage(pv.source), to_qimage(pv.result), pv.seconds)
                 self._done[req.key] = shown
                 while len(self._done) > KEEP:

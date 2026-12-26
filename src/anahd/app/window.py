@@ -928,7 +928,13 @@ class MainWindow(QMainWindow):
         clip = self._selected()
         if clip is None or clip.duration <= 0 or self._playing:
             return None
-        return Request(clip.path, self._timeline.playhead, self._panel.params(), self._learned())
+        return Request(
+            clip.path,
+            self._timeline.playhead,
+            self._panel.params(),
+            self._learned(),
+            self._digital(clip),
+        )
 
     def _request_frame(self) -> None:
         if self._runner.busy:
@@ -1062,6 +1068,14 @@ class MainWindow(QMainWindow):
         self._clean_again()
 
     @staticmethod
+    def _digital(clip: Clip) -> bool | None:
+        """An HDZero verdict sends the clip down the digital path (the user may override it);
+        None: the render decides from the recording itself."""
+        if clip.origin is None or not clip.origin.hdzero:
+            return None
+        return not clip.as_analog
+
+    @staticmethod
     def _hdzero(clip: Clip) -> bool:
         """Looks like HDZero and is not (yet) set to be cleaned as analog."""
         return clip.origin is not None and clip.origin.hdzero and not clip.as_analog
@@ -1187,9 +1201,6 @@ class MainWindow(QMainWindow):
         self._etas.pop(clip.path, None)
         self._set_status(clip, "Starting...", 0.0)
         clip.params, clip.learned = self._panel.params(), self._learned()
-        # An HDZero verdict sends the clip down the digital path (the user may override it);
-        # without one the worker decides from the recording itself.
-        route = () if clip.origin is None or not clip.origin.hdzero else (not clip.as_analog,)
         self._runner.start(
             clip.path,
             self._target(clip),
@@ -1197,7 +1208,7 @@ class MainWindow(QMainWindow):
             len(targets) > 1,
             self._learned(),
             clip.params.to_dict(),
-            *route,
+            self._digital(clip),
         )
         if ended is not None and self._selected() is ended:
             self._select(clip)  # the user was watching: follow the batch
