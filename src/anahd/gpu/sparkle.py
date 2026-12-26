@@ -487,17 +487,23 @@ class SparkleRepair:
             h.bad = bad | (first & self.rim_blocks)
             h.share = float(h.bad.float().mean())
             if h.share >= self.cfg.lost and not last:
-                h.bad, h.share = first | h.bad, max(h.share, float(first.float().mean()))
-                # What looks fine in the midst of the damage is not to be trusted either.
-                for _ in range(4):
-                    h.bad = h.bad | (ops.box_mean(h.bad.float(), 5) > self.cfg.amidst)
+                h.share = max(h.share, float(first.float().mean()))
+                h.bad = self._grown(first | h.bad)
                 if self._torn(h.raw, whole, h.bad):
                     h.bad = torch.ones_like(h.bad)
                 return whole, True
         if self._torn(h.raw, whole, h.bad):
             h.bad, h.share = torch.ones_like(h.bad), 1.0
             return whole, True
+        if h.share >= self.cfg.lost:
+            h.bad = self._grown(h.bad)
         return est, False
+
+    def _grown(self, bad: Tensor) -> Tensor:
+        """What looks fine in the midst of the damage is not to be trusted either."""
+        for _ in range(4):
+            bad = bad | (ops.box_mean(bad.float(), 5) > self.cfg.amidst)
+        return bad
 
     def _torn(self, f: Frame, whole: Planes, bad: Tensor) -> bool:
         """Whether what is left of a frame is no picture either: now and then the goggles
