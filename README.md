@@ -67,7 +67,7 @@ the release page.
 
 ## Use
 
-<p align="center"><img src="docs/app.png" alt="AnaHD cleaning a clip: the live before/after picture, a cut on the timeline and the remaster settings"></p>
+<p align="center"><img src="docs/app.png" alt="AnaHD: the clips page with a cut on the timeline, the before/after preview and the remaster settings"></p>
 
 **1 Clips.** Drop recordings (or folders, or the DVR's SD card) on the window or on the
 desktop shortcut.
