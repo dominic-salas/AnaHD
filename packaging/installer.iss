@@ -60,6 +60,9 @@ Name: "{group}\Uninstall AnaHD"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\AnaHD"; Filename: "{app}\AnaHD.exe"; Comment: "Clean HD video from analog FPV recordings"; Tasks: desktopicon
 
 [Run]
+; After an update Windows keeps showing the icon it remembers from the old AnaHD.exe, on the
+; taskbar too. This makes it read the icons again.
+Filename: "{sys}\ie4uinit.exe"; Parameters: "-show"; Flags: runhidden skipifdoesntexist
 Filename: "{app}\AnaHD.exe"; Description: "Start AnaHD"; Flags: nowait postinstall skipifsilent
 
 [Code]

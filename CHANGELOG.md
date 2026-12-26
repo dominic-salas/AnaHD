@@ -7,7 +7,8 @@
 - **AnaHD's logo and name everywhere.** The top bar shows the logo with the dot-matrix name,
   and the installer's pages carry them too. Task Manager and Windows' own prompts now say
   "AnaHD" (and "AnaHD command line") with a publisher and version instead of a file name. The
-  icon is drawn on whole pixels, so it is sharp at taskbar size.
+  icon is drawn on whole pixels, so it is sharp at taskbar size. After an update, setup makes
+  Windows show the new icon at once.
 - **Progress on the taskbar.** The AnaHD taskbar button fills up while clips are cleaned and
   flashes when they are done and the window is not in front.
 - **Dropping clips works anywhere on the window.** Only the clip list took them: on the start
