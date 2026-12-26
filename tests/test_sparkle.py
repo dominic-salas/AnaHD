@@ -23,7 +23,7 @@ def _scene() -> np.ndarray:
         big += gain * np.kron(n, np.ones((size, size), np.float32))[: big.shape[0], : big.shape[1]]
     t = torch.from_numpy(big)[None, None]
     smooth: np.ndarray = torch.nn.functional.avg_pool2d(t, 3, 1, 1)[0, 0].numpy()
-    return smooth + 40.0
+    return np.asarray(smooth + 40.0, np.float32)
 
 
 def _clean(n: int) -> list[np.ndarray]:
@@ -149,6 +149,24 @@ def test_a_frame_woven_from_two_is_told_from_a_whole_one() -> None:
         return repair._torn(sp.Frame(torch.from_numpy(y), grey, grey), whole, none)
 
     assert torn(woven) and not torn(clean[4]) and not torn(clean[3])
+
+
+def test_a_row_of_blocks_repeated_downwards_is_found() -> None:
+    frames = _clean(9)
+    size, truth = 8, frames[4].copy()
+    top = 15 * size
+    lines = np.arange(top, H)
+    # Two rows of blocks, over and over: dark, with something in them here and there.
+    band = np.full((2 * size, W), 45.0, np.float32)
+    band[:, 100:140] = 60 + 90 * np.random.default_rng(5).random((len(band), 40), np.float32)
+    frames[4][top:] = band[(lines - top) % (2 * size)]
+    _, out, repair = _run(frames)
+    for i in (0, 3, 4):
+        grey = torch.full((H // 2, W // 2), 128.0)
+        echo = repair._echo(sp.Frame(torch.from_numpy(frames[i]), grey, grey))[:, 0]
+        assert echo.any() == (i == 4)
+    assert echo[15:28].all() and not echo[:14].any()
+    assert np.abs(out[4].y.numpy() - truth)[top + 4 : H - 12, 8:-8].mean() < 8
 
 
 def test_an_island_in_a_frame_of_noise_is_not_trusted() -> None:

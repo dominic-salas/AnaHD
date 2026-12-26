@@ -193,6 +193,7 @@ class SparkleConfig:
     amidst: float = 0.4  # ... and in it, of the blocks around one from which it is bad too
     swamped: float = 0.75  # share from which nothing in a frame is trusted
     torn: float = 1.6  # so many times the line to line jumps it should have: woven lines
+    echo: float = 0.9  # likeness from which a band of rows is one row of blocks repeated
     around: int = 6  # how far to either side a badly damaged frame looks for its sources
     reach: int = 45  # how far ahead a good frame is looked for when frames are lost
     still: float = 0.08  # px: a neighbour with less motion than this may be a repeat
@@ -230,6 +231,7 @@ class SparkleStats:
 class _Held:
     raw: Frame
     n: int
+    echo: Tensor  # (ny, 1) bool: rows that are one row of blocks, repeated
     bad: Tensor | None = None  # (ny, nx) bool, once judged
     share: float = 0.0
     offsets: list[int] = field(default_factory=list)
@@ -272,7 +274,7 @@ class SparkleRepair:
     # --- streaming ---
 
     def push(self, f: Frame) -> Iterator[Frame]:
-        self.held[self.count] = _Held(f, self.count)
+        self.held[self.count] = _Held(f, self.count, self._echo(f))
         if self.count:
             last = self.held[self.count - 1].raw
             self.held[self.count].stale = self._unchanged(f, last)
@@ -345,7 +347,7 @@ class SparkleRepair:
         frames = [self.held[n].raw for n in near]
         flow = self.flow(h.raw, [self._look(n) for n in near])
         p, near, flow, frames = self._score(h.raw, near, flow, frames, h.n)
-        bad = self._mark(p)
+        bad = self._mark(p) | h.echo
         share = float(bad.float().mean())
         if share > self.cfg.again:
             # Many bad blocks mislead the motion: follow it again on a first repair.
@@ -356,7 +358,7 @@ class SparkleRepair:
             flow = self.flow(tidy, [self._look(n) for n in near])
             p, near, flow, _ = self._score(h.raw, near, flow, frames, h.n)
             h.tidy = tidy
-            bad = self._mark(p)
+            bad = self._mark(p) | h.echo
             share = float(bad.float().mean())
         h.bad, h.share, h.offsets, h.flow = bad, share, [n - h.n for n in near], flow
         self.stats.shares.append(share)
@@ -400,6 +402,28 @@ class SparkleRepair:
         text = ops.dilate((ops.box_mean(same, 3) > 0.5).float(), 2) * self.osd_near
         last.text = text if last.text is None else torch.maximum(last.text, text)
         f.text = text
+
+    def _echo(self, f: Frame) -> Tensor:
+        """Rows of blocks that are no picture but one such row, repeated downwards: now and
+        then the goggles fill the rest of a frame that way. Many of its blocks are plain and
+        dark and could pass for picture. The pattern comes back every second row; no scene
+        does so across its whole width."""
+        lag = round(6 * self.b.size)  # a whole number of pixels for both block sizes
+        run = round(1.5 * self.b.size) | 1  # rows in one go it takes
+        if self.b.h < lag + run:
+            return torch.zeros(self.b.ny, 1, dtype=torch.bool, device=f.y.device)
+        mean = F.avg_pool2d(f.y[None, None], (1, 33), 1, (0, 16), count_include_pad=False)[0, 0]
+        x = (f.y - mean) * (1.0 - self.osd_near)
+        a, b = x[:-lag], x[lag:]
+        w = (1.0 - self.osd_near[:-lag]) * (1.0 - self.osd_near[lag:])
+        aa, bb, ab = ((p * w).sum(1) for p in (a * a, b * b, a * b))
+        busy = torch.minimum(aa, bb) > 36.0 * w.sum(1).clamp_min(1)
+        like = (ab > self.cfg.echo * (aa * bb).sqrt()) & busy
+        solid = F.avg_pool1d(like[None, None].float(), run, 1, run // 2)
+        solid = (solid > 0.8).float()  # holds nearly all along
+        first = F.pad(F.max_pool1d(solid, run, 1, run // 2), (lag, lag))
+        rows = F.max_pool1d(first, lag + 1, 1)[0, 0]  # each such row, and up to its repeat
+        return (self.b.rows @ rows[:, None]) > 0.5
 
     def _unchanged(self, f: Frame, last: Frame) -> Tensor:
         """Blocks that show what they showed one frame earlier. What does not arrive in time
@@ -485,7 +509,7 @@ class SparkleRepair:
             flow = torch.where(there, self._even(flow), flow)
             h.offsets = [n - h.n for n in near]
             est, bad = self._estimate(h, flow, wary=True)
-            h.bad = bad | (first & self.rim_blocks)
+            h.bad = bad | (first & self.rim_blocks) | h.echo
             h.share = float(h.bad.float().mean())
             if h.share >= self.cfg.lost and not last:
                 h.share = max(h.share, float(first.float().mean()))
