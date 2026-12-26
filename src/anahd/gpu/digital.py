@@ -50,7 +50,8 @@ def _corner(crop: Crop, info: VideoInfo) -> tuple[float, float]:
 def strokes(meas: Measured) -> BoolMask:
     """The OSD's own strokes, which the sparkle repair works around. ``meas.osd`` takes in
     the ground between them (analog noise there would show); here that ground is judged and
-    repaired like the rest, and no block may disappear under the mask."""
+    repaired like the rest, and no block may disappear under the mask. Where there is an OSD
+    at all, elements the finder left out (icons, in a recording full of noise) count too."""
     if not meas.osd.any() or len(meas.samples) < 2:
         return meas.osd
     stack = np.stack(meas.samples)
@@ -61,7 +62,7 @@ def strokes(meas: Measured) -> BoolMask:
     outlined = np.zeros(median.shape, np.float32)
     for y in meas.samples:  # bright with a dark outline, as the OSD fonts are drawn
         outlined += (y >= 200) & (np.asarray(cv2.erode(y, square)) < 60)
-    mask = ((still & edge) | (outlined / len(stack) > 0.15)) & meas.osd
+    mask = (still & edge) | (outlined / len(stack) > 0.15)
     return np.asarray(cv2.dilate(mask.astype(np.uint8), square), dtype=bool)
 
 

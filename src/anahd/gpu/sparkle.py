@@ -568,11 +568,9 @@ class SparkleRepair:
         near = before + after
         ys = torch.stack([o.raw.y for o in near])
         same = ((ys - h.raw.y).abs() < self.cfg.overlay).float()
-        still = same[: len(before)].amax(0) * same[len(before) :].amax(0)
-        # A stroke is more than a pixel; a chance match in the noise is not. Outside the mask,
-        # which may have missed an element, it takes more to be believed.
-        near_by = ops.box_mean(still, 3)
-        where = still * torch.where(self.osd_near > 0, near_by > 0.4, near_by > 0.8)
+        still = (same[: len(before)].amax(0) * same[len(before) :].amax(0)) * self.osd_near
+        # A stroke is more than a pixel; a chance match in the noise is not.
+        where = (ops.box_mean(still, 3) > 0.4).float() * still
         y = (ys * same).sum(0) / same.sum(0).clamp_min(1.0)
         good = [torch.ones_like(self.b.share) if o.bad is None else ~o.bad for o in near]
         good_c = self.b.paint(torch.stack([g.float() for g in good]))[:, ::2, ::2]
