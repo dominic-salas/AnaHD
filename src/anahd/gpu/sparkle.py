@@ -362,7 +362,7 @@ class SparkleRepair:
             return h.raw, none
         bad = h.bad
         if lost:
-            srcs = self._bridge(h)
+            srcs = self._bridge(h, self._after(h.n))
             if not srcs:
                 return h.raw, bad
             y, u, v = self._blend(srcs)[:3]
@@ -370,13 +370,16 @@ class SparkleRepair:
         elif h.share == 0 and all(self._share(h.n + d) == 0 for d in h.offsets):
             return h.raw, none  # a clean stretch: nothing to look at twice
         else:
-            flow = self._fill_flow(h.flow, bad)
-            est, bad = self._estimate(h, flow, bad)
-            if h.share > self.cfg.again:
-                # Follow the motion once more, on the repaired picture and repaired neighbours.
-                rough = self._paste(h.raw, bad, *est, overlay=self._overlay(h))
+            srcs = self._bridge(h, h.n + 1) if h.share > self.cfg.again else []
+            if len(srcs) == 2:
+                # Much of it is damaged. Its own motion was followed through that damage, so
+                # follow it again on a picture filled in from the frames before and after.
+                y, u, v = self._blend(srcs)[:3]
+                rough = self._paste(h.raw, bad, y, u, v, overlay=self._overlay(h))
                 flow = self.flow(rough, [self._look(h.n + d) for d in h.offsets])
                 est, bad = self._estimate(h, flow, bad)
+            else:
+                est, bad = self._estimate(h, self._fill_flow(h.flow, bad), bad)
         n = int(bad.sum())
         if n == 0:
             return h.raw, none  # nothing found: the recording, bit for bit
@@ -438,13 +441,13 @@ class SparkleRepair:
         whole = ops.box_mean(still.float() * self.osd_near, 3) > 0.4
         return whole.float() * self.osd_near
 
-    def _bridge(self, h: _Held) -> list[tuple[Frame, Tensor, Tensor, float]]:
-        """Sources for a lost frame: the last finished frame and the next good one, with the
-        motion between those two spread evenly over the gap."""
-        t, a, b = h.n, h.n - 1, self._after(h.n)
+    def _bridge(self, h: _Held, b: int | None) -> list[tuple[Frame, Tensor, Tensor, float]]:
+        """Sources for a frame that cannot be trusted: the last finished frame and frame
+        ``b`` after it, with the motion between those two spread evenly over the gap."""
+        t, a = h.n, h.n - 1
         zero = torch.zeros_like(self.grid)
         before = self.done.get(a)
-        after = None if b is None else self.held[b]
+        after = None if b is None else self.held.get(b)
         if before is None and after is None:
             return []
         if after is None or after.bad is None:
@@ -452,8 +455,8 @@ class SparkleRepair:
         if before is None:
             return [(after.raw, after.bad, zero, 1.0)]
         old = before[0]
-        whole = after.raw
-        if after.share > 0:
+        whole = self._look(after.n)
+        if after.share > 0 and after.tidy is None:
             whole = self._paste(whole, after.bad, old.y, old.u, old.v)
         fwd = self.flow(old, [whole])[0]
         back = self.flow(whole, [old])[0]
@@ -519,16 +522,16 @@ class SparkleRepair:
         is good. Returns the planes, the warped sources and where each is good."""
         flow = torch.stack([f for _, _, f, _ in srcs]) * (1.0 - self.rim)
         wy, wu, wv, seen = self._warp(
-            flow, [f for f, _, _, _ in srcs], self.b.keep * (1.0 - self.rim)
+            flow, [f for f, _, _, _ in srcs], (1.0 - self.osd_near) * (1.0 - self.rim)
         )
-        seen = torch.where(self.rim > 0, self.b.keep, seen)
+        seen = torch.where(self.rim > 0, 1.0 - self.osd_near, seen)
         bad = F.grid_sample(
             torch.stack([self._soft(b) for _, b, _, _ in srcs])[:, None],
             _norm(self.grid + flow),
             padding_mode="border",
             align_corners=True,
         )[:, 0]
-        good = seen * (bad < 0.02)
+        good = ((seen > 0.98) & (bad < 0.02)).float()
         k = torch.tensor([x for _, _, _, x in srcs], device=wy.device)[:, None, None]
         # Finished frames hold no bad blocks, so they may stand in anywhere, if need be.
         done = [any(f is d for d, _ in self.done.values()) for f, _, _, _ in srcs]
