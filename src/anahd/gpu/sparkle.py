@@ -343,7 +343,8 @@ class SparkleRepair:
         if share > self.cfg.again:
             # Many bad blocks mislead the motion: follow it again on a first repair.
             warped = self._warp(flow, frames)
-            tidy = self._paste(h.raw, bad, *(self._middle(x) for x in warped[:3]))
+            y, u, v = (self._middle(x) for x in warped[:3])
+            tidy = self._paste(h.raw, bad, y, u, v)
             frames = [self.held[n].raw for n in near]
             flow = self.flow(tidy, [self._look(n) for n in near])
             p, near, flow, _ = self._score(h.raw, near, flow, frames, h.n)
@@ -513,30 +514,41 @@ class SparkleRepair:
         stale = self._leftover(h.n, n)
         return f, bad if stale is None else bad | stale, flow, 1.0 / abs(n - h.n)
 
-    def _overlay(self, h: _Held) -> Tensor | None:
-        """Pixels that show the same in the recorded frames before and after without
-        following the motion: OSD, drawn by the goggles over the damage and so never
-        damaged itself."""
+    def _overlay(self, h: _Held) -> tuple[Tensor, Planes, Tensor] | None:
+        """The OSD over the damage: the goggles draw it after decoding, so it is never damaged
+        itself. It is where the recorded frames before and after show the same without
+        following the motion. Returned: where, what it looks like (taken from those frames,
+        where colour is not mixed with the damage's), and where its colour is known."""
         c = h.raw
 
-        def same(n: int) -> Tensor | None:
-            f = self.held.get(n)
-            if f is None:
-                return None
-            tint = torch.maximum((c.u - f.raw.u).abs(), (c.v - f.raw.v).abs())
+        def same(f: Frame) -> Tensor:
+            tint = torch.maximum((c.u - f.u).abs(), (c.v - f.v).abs())
             tint = F.interpolate(tint[None, None], scale_factor=2)[0, 0]
             # Colour is at half size: around a thin stroke it is partly the damage's.
-            return torch.maximum((c.y - f.raw.y).abs(), tint / 3) < self.cfg.overlay
+            return torch.maximum((c.y - f.y).abs(), tint / 3) < self.cfg.overlay
 
         # On both sides: a repeated frame shows the same damage, but only on one.
-        before = [m for m in (same(h.n - 1), same(h.n - 2)) if m is not None]
-        after = [m for m in (same(h.n + 1), same(h.n + 2)) if m is not None]
+        before = [self.held[n] for n in (h.n - 1, h.n - 2) if n in self.held]
+        after = [self.held[n] for n in (h.n + 1, h.n + 2) if n in self.held]
         if not before or not after:
             return None
-        still = torch.stack(before).any(0) & torch.stack(after).any(0)
+        still = torch.stack([same(o.raw) for o in before]).any(0)
+        still &= torch.stack([same(o.raw) for o in after]).any(0)
         # A stroke is more than a pixel; a chance match in the noise is not.
         whole = ops.box_mean(still.float() * self.osd_near, 3) > 0.4
-        return whole.float() * self.osd_near
+        near = before + after
+        good = torch.stack(
+            [torch.ones_like(self.b.share) if o.bad is None else 1.0 - o.bad.float() for o in near]
+        )
+        good_c = torch.stack([self.b.paint(g)[::2, ::2] for g in good])
+        total = good_c.sum(0)
+        u, v = (
+            (torch.stack([getattr(o.raw, k) for o in near]) * good_c).sum(0) / total.clamp_min(1)
+            for k in ("u", "v")
+        )
+        y = torch.stack([o.raw.y for o in near]).median(0).values
+        y = torch.where((y - c.y).abs() < self.cfg.overlay, y, c.y)
+        return whole.float() * self.osd_near, (y, u, v), total > 0
 
     def _bridge(self, h: _Held, b: int | None) -> list[tuple[Frame, Tensor, Tensor, float]]:
         """Sources for a frame that cannot be trusted: the last finished frame and frame
@@ -739,7 +751,7 @@ class SparkleRepair:
         y: Tensor,
         u: Tensor,
         v: Tensor,
-        overlay: Tensor | None = None,
+        overlay: tuple[Tensor, Planes, Tensor] | None = None,
     ) -> Frame:
         m = self._soft(bad)
         mc = F.max_pool2d(m[None, None], 2)[0, 0]
@@ -747,9 +759,14 @@ class SparkleRepair:
             rim, rim_c = self.rim > 0, self.rim[::2, ::2] > 0
             y = torch.where(rim, self.still.y, y)
             u, v = torch.where(rim_c, self.still.u, u), torch.where(rim_c, self.still.v, v)
-        m = m * (self.b.keep if overlay is None else 1.0 - overlay)
-        # Chroma under OSD strokes: theirs, unless less than half the spot is OSD.
-        mc = mc * (1.0 if overlay is None else (ops.area_half(overlay) < 0.75))
+        if overlay is None:
+            m = m * self.b.keep
+        else:
+            where, (osd_y, osd_u, osd_v), known = overlay
+            y = y + (osd_y - y) * where
+            # Chroma under OSD strokes: theirs, unless less of the spot is OSD.
+            theirs = (ops.area_half(where) >= 0.75) & known
+            u, v = torch.where(theirs, osd_u, u), torch.where(theirs, osd_v, v)
         return Frame(
             (f.y + (y - f.y) * m).clamp(0, 255),
             (f.u + (u - f.u) * mc).clamp(0, 255),
