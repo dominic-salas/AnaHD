@@ -8,7 +8,7 @@
   with a CUDA "index out of bounds" error. The likely cause: half-precision convolutions can
   return NaN on these cards, and NaN gives exactly that error. The learned restorer now runs in
   full precision on GTX 16 cards and their laptop and workstation relatives (MX450, T600...).
-  Classic cleaning and other cards are unchanged. Not yet confirmed on a real GTX 16 card.
+  Classic cleaning and other cards are unchanged. Confirmed by a user on a GTX 1660.
 
 ## 0.2.1 (2026-12-24)
 
