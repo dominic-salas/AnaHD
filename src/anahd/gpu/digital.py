@@ -48,11 +48,15 @@ def _corner(crop: Crop, info: VideoInfo) -> tuple[float, float]:
 def sparkle_repair(cleaner: Cleaner, crop: Crop, osd: np.ndarray, fps: float) -> SparkleRepair:
     """The breakup repair for one recording, following motion as the analog path does."""
     dev, w, h = cleaner.dev, crop.width, crop.height
+    keep = torch.from_numpy(1.0 - np.ascontiguousarray(osd).astype(np.float32)).to(dev)
+    size = block_size(cleaner.info.height, fps) * h / (crop.src_height or h)
+    blocks = Blocks(w, h, size, keep, at=_corner(crop, cleaner.info))
     flow = Flow(cleaner.small, len(SparkleRepair.WINDOW), cleaner.gcfg.flow_iters, dev)
 
     def prepare(f: Frame) -> None:
-        small = F.interpolate(f.y[None, None], size=cleaner.small[::-1], mode="area")[0, 0]
-        f.motion = flow.encode(small), ops.gaussian(f.y, 1.0) / 255.0
+        y = blocks.plain(f.y)
+        small = F.interpolate(y[None, None], size=cleaner.small[::-1], mode="area")[0, 0]
+        f.motion = flow.encode(small), ops.gaussian(y, 1.0) / 255.0
 
     def follow(centre: Frame, others: list[Frame]) -> Tensor:
         for f in (centre, *others):
@@ -63,9 +67,6 @@ def sparkle_repair(cleaner: Cleaner, crop: Crop, osd: np.ndarray, fps: float) ->
         full = full / cleaner.cfg.flow_scale
         return cleaner.refine(centre.motion[1], torch.stack([f.motion[1] for f in others]), full)
 
-    keep = torch.from_numpy(1.0 - np.ascontiguousarray(osd).astype(np.float32)).to(dev)
-    size = block_size(cleaner.info.height, fps) * h / (crop.src_height or h)
-    blocks = Blocks(w, h, size, keep, at=_corner(crop, cleaner.info))
     return SparkleRepair(blocks, load_net(dev), follow)
 
 

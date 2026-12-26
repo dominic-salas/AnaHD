@@ -29,6 +29,7 @@ from anahd.gpu import ops
 
 WEIGHTS = Path(__file__).with_name("sparkle.pt")
 BLOCK = 8  # the codec's block, in the camera's own pixels
+RIM = 7  # px: the recording's outermost lines are dark and do not move with the picture
 
 
 def block_size(height: int, fps: float) -> float:
@@ -66,6 +67,12 @@ class Blocks:
         self.rows_c = _cover(h // 2, size / 2, cut_y / 2).to(dev)
         self.cols_c = _cover(w // 2, size, cut_x / 2).to(dev)
         self.keep = keep
+        self.rim = torch.ones_like(keep)
+        self.rim[RIM:-RIM, RIM:-RIM] = 0.0
+        self.osd_near = ops.dilate(1.0 - keep, 3)
+        # The moving picture alone, for following motion: no OSD, no rim, both of which
+        # stand still and would hold the motion around them back.
+        self.plain = ops.Filler(torch.maximum(self.osd_near, self.rim) > 0)
         self.keep_c = F.avg_pool2d(keep[None, None], 2)[0, 0]
         self.share = self.mean(keep)
         self.share_c = self.mean(self.keep_c)
@@ -179,7 +186,6 @@ class SparkleConfig:
     match_sigma: float = 10.0  # difference from the sources' consensus halving a weight
     second_hand: float = 0.02  # weight of a rebuilt block as a source, next to a recorded one
     overlay: float = 20.0  # a pixel this close to its neighbours, unmoved, is OSD: kept
-    edge: int = 7  # px: the recording's outermost lines are dark and stay put
 
 
 @dataclass
@@ -235,11 +241,9 @@ class SparkleRepair:
         self.next = 0  # the next frame to hand out
         self.done: dict[int, tuple[Frame, Tensor]] = {}  # the last ones out; rebuilt blocks
         self._run = 0
-        self.osd_near = ops.dilate(1.0 - blocks.keep, 3)
-        e = self.cfg.edge
-        self.rim = torch.ones_like(blocks.keep)
-        self.rim[e:-e, e:-e] = 0.0
-        self.rim_blocks = blocks.mean(self.rim) > 0
+        self.osd_near, self.rim = blocks.osd_near, blocks.rim
+        # The rim is rebuilt unmoved, which proves nothing about a moving picture there.
+        self.rim_blocks = blocks.mean(blocks.rim) > 0
         h, w = blocks.h, blocks.w
         self.grid = _grid(w, h, dev)
         self.grid_c = _grid(w // 2, h // 2, dev)
@@ -377,6 +381,8 @@ class SparkleRepair:
                 y, u, v = self._blend(srcs)[:3]
                 rough = self._paste(h.raw, bad, y, u, v, overlay=self._overlay(h))
                 flow = self.flow(rough, [self._look(h.n + d) for d in h.offsets])
+                there = self.b.paint(ops.dilate3(bad.float())) > 0
+                flow = torch.where(there, self._even(flow), flow)
                 est, bad = self._estimate(h, flow, bad)
             else:
                 est, bad = self._estimate(h, self._fill_flow(h.flow, bad), bad)
@@ -404,7 +410,6 @@ class SparkleRepair:
         seen = torch.ones_like(good)[idx]
         ty, tu, tv = (w[idx] for w in tidy)
         x = self.b.measure(h.raw.y, h.raw.u, h.raw.v, ty, tu, tv, seen)
-        # The rim is taken unmoved, which proves nothing about a moving picture there.
         more = self._mark(torch.sigmoid(self.net(x[None]))[0]) & ~self.rim_blocks
         return (y, u, v), bad | more
 
@@ -463,9 +468,19 @@ class SparkleRepair:
         k = 1.0 / ((b or t + 1) - a)
         to_before = -(1 - k) * k * fwd + k * k * back
         to_after = (1 - k) ** 2 * fwd - k * (1 - k) * back
+        to_before, to_after = self._even(torch.stack((to_before, to_after)))
         # The finished frame counts as whole here: a lost one has nothing better.
         fine = torch.zeros_like(after.bad)
         return [(old, fine, to_before, 1.0 - k), (after.raw, after.bad, to_after, k)]
+
+    def _even(self, flow: Tensor) -> Tensor:
+        """The motion without its smallest wrinkles (each block's median among the ones
+        around it), so that what is rebuilt has no torn edges."""
+        s, (h, w) = len(flow), flow.shape[-2:]
+        small = F.interpolate(flow, size=(h // 8, w // 8), mode="area")
+        near = F.unfold(F.pad(small, (1, 1, 1, 1), mode="replicate"), 3)
+        small = near.view(s, 2, 9, h // 8, w // 8).median(2).values
+        return F.interpolate(small, size=(h, w), mode="bilinear", align_corners=False)
 
     def _fill_flow(self, flow: Tensor, bad: Tensor) -> Tensor:
         """The motion under bad blocks, from the good ones around them."""
@@ -488,7 +503,7 @@ class SparkleRepair:
     ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
         """``frames`` moved onto the centre frame, and where each shows picture (``keep``)."""
         s, (h, w) = len(frames), (self.b.h, self.b.w)
-        e = float(self.cfg.edge)
+        e = float(RIM)
         g = _norm(_indoors(self.grid + flow, e))
         gc = _norm(_indoors(self.grid_c + ops.area_half(flow) * 0.5, e / 2))
         area = self.b.keep if keep is None else keep
@@ -536,7 +551,8 @@ class SparkleRepair:
         # Finished frames hold no bad blocks, so they may stand in anywhere, if need be.
         done = [any(f is d for d, _ in self.done.values()) for f, _, _, _ in srcs]
         safe = torch.tensor(done, device=wy.device, dtype=torch.float32)[:, None, None]
-        w = torch.maximum(good, self.cfg.second_hand * safe * seen) * k
+        w = torch.maximum(good, self.cfg.second_hand * safe * (seen > 0.98)) * k
+        hole = w.sum(0) < 1e-3
         off = torch.zeros_like(w)
         for p in (wy, wu, wv):
             q = ops.gaussian(p, 1.2 if p is wy else 0.8)
@@ -547,17 +563,36 @@ class SparkleRepair:
             d = (q - mean).abs()
             off += d if p is wy else F.interpolate(d[:, None], scale_factor=2)[:, 0]
         w = w / (1.0 + (off / self.cfg.match_sigma) ** 2)
-        w = w + 1e-5 * k * (safe + 1e-3)
+        w = w + 1e-9
         wc = ops.area_half(w)
+        y, u, v = ((a * p).sum(0) / a.sum(0) for a, p in ((w, wy), (wc, wu), (wc, wv)))
+        # Where no frame shows the picture (behind the OSD, past the border): what is around.
+        y = self._fill(y, hole)
+        hole = F.max_pool2d(hole[None, None].float(), 2)[0, 0] > 0
         return (
-            (w * wy).sum(0) / w.sum(0),
-            (wc * wu).sum(0) / wc.sum(0),
-            (wc * wv).sum(0) / wc.sum(0),
+            y,
+            self._fill(u, hole),
+            self._fill(v, hole),
             wy,
             wu,
             wv,
             good,
         )
+
+    @staticmethod
+    def _fill(x: Tensor, hole: Tensor) -> Tensor:
+        known = 1.0 - hole.float()
+        out = x
+        # Small holes from next to them, what is left from ever farther away.
+        planes = torch.stack((x * known, known))[None]
+        size = x.shape
+        for _ in range(6):
+            planes = F.avg_pool2d(planes, 3, 2, 1, count_include_pad=False)
+            up = F.interpolate(planes, size=size, mode="bilinear", align_corners=False)[0]
+            use = hole & (up[1] > 0.02)
+            out = torch.where(use, up[0] / up[1].clamp_min(1e-6), out)
+            hole = hole & ~use
+        return out
 
     def _soft(self, bad: Tensor) -> Tensor:
         """A block map as a picture, reaching just past each block (the recording's own
