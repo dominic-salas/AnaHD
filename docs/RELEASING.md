@@ -59,8 +59,10 @@ iscc /DAppVersion=<version> packaging\installer.iss
 
 If the FFmpeg version (`ffmpeg -version`) is not the one `THIRD_PARTY_LICENSES.md` names, update
 the FFmpeg notice in `scripts/third_party.py` and run that script first. The third line
-downloads the model if it is not cached yet. `iscc` is in Inno Setup's install folder. The installer lands in `dist\`; it must be under 2 GiB, GitHub's limit for a release
-file. Then write its checksum:
+downloads the model if it is not cached yet. `iscc` is in Inno Setup's install folder.
+
+The installer lands in `dist\`; it must be under 2 GiB, GitHub's limit for a release file.
+Then write its checksum:
 
 ```
 $setup = "AnaHD-<version>-setup.exe"
