@@ -11,6 +11,7 @@ import os
 import sys
 import uuid
 
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QWidget
 
 APP_ID = "AnaHD.App"
@@ -48,7 +49,9 @@ class Progress:
     def __init__(self, window: QWidget) -> None:
         self._window = window
         self._list: ctypes.c_void_p | None = None
-        self._off = sys.platform != "win32" or os.environ.get("ANAHD_EMBEDDED") == "1"
+        # Any other Qt platform (offscreen, in the tests) has no window Windows knows.
+        real = sys.platform == "win32" and QGuiApplication.platformName() == "windows"
+        self._off = not real or os.environ.get("ANAHD_EMBEDDED") == "1"
         self._shown = False
 
     def show(self, share: float) -> bool:

@@ -4,7 +4,7 @@ by a line that can be dragged across the picture, with a slider to pick the mome
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPaintEvent, QPen, QPixmap
+from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPaintEvent, QPixmap
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QSlider, QStyle, QVBoxLayout, QWidget
 
 from anahd.app import theme
@@ -87,10 +87,12 @@ class Wipe(QWidget):
             painter.drawText(
                 right, Qt.AlignmentFlag.AlignCenter, self._message or "Not cleaned yet"
             )
-        painter.setPen(QPen(QColor("#ffffff"), 2))
-        painter.drawLine(cut, box.top(), cut, box.bottom())
+        # A filled strip: a line's square ends would stick out of the picture.
+        painter.fillRect(QRect(cut - 1, box.top(), 2, box.height()), QColor("#ffffff"))
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor("#ffffff"))
-        painter.drawEllipse(QPointF(cut, box.center().y()), 5, 5)
+        painter.drawEllipse(QPointF(cut, box.center().y()), 6, 6)
 
         painter.setFont(theme.text_font(self.fonts.sans, 9.5, 600))
 

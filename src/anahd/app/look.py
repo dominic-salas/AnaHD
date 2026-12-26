@@ -225,7 +225,7 @@ class Spinner(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setFixedSize(22, 22)
+        self.setFixedSize(16, 16)  # as high as the text beside it, so nothing below moves
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self._angle = 0
         self._colour = QColor(DARK.accent)
@@ -256,9 +256,9 @@ class Spinner(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setBrush(QColor(0, 0, 0, 140))
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.drawEllipse(QRectF(0, 0, 22, 22))
-        pen = QPen(self._colour, 2.5)
+        painter.drawEllipse(QRectF(0, 0, 16, 16))
+        pen = QPen(self._colour, 2)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         painter.setPen(pen)
-        painter.drawArc(QRectF(5, 5, 12, 12), -self._angle * 16, 270 * 16)
+        painter.drawArc(QRectF(3.5, 3.5, 9, 9), -self._angle * 16, 270 * 16)
         painter.end()
