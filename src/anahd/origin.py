@@ -32,7 +32,7 @@ from anahd.pipeline import Measured
 
 NO_OSD = 0.002  # share of the picture: below this, no OSD was found
 HDZERO = "HDZero digital recording"
-HDZERO_NOTE = "HDZero digital recording: upscaled without analog cleaning"
+HDZERO_NOTE = "HDZero digital recording: breakup sparkles removed, then upscaled"
 
 
 @dataclass(frozen=True)

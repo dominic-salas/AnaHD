@@ -124,8 +124,11 @@ class Blocks:
                 out.append(self.grid_edges(c * keep))
                 out.append(self.grid_edges(mid * keep))
                 for p in (c, mid):
-                    out.append((self.mean((p * p) * keep) / share
-                                - (self.mean(p * keep) / share) ** 2).clamp_min(0).sqrt())
+                    out.append(
+                        (self.mean((p * p) * keep) / share - (self.mean(p * keep) / share) ** 2)
+                        .clamp_min(0)
+                        .sqrt()
+                    )
                 out.append(self.mean(c))
             else:
                 full = F.interpolate(r[None, None], size=(self.h, self.w), mode="nearest")[0, 0]
@@ -380,7 +383,8 @@ class SparkleRepair:
         tidy = (y + (wy - y) * good, u + (wu - u) * gc, v + (wv - v) * gc)
         idx = [min(i, len(srcs) - 1) for i in range(len(self.WINDOW))]
         seen = torch.ones_like(good)[idx]
-        x = self.b.measure(h.raw.y, h.raw.u, h.raw.v, *(w[idx] for w in tidy), seen)
+        ty, tu, tv = (w[idx] for w in tidy)
+        x = self.b.measure(h.raw.y, h.raw.u, h.raw.v, ty, tu, tv, seen)
         return (y, u, v), bad | self._mark(torch.sigmoid(self.net(x[None]))[0])
 
     def _source(self, n: int, flow: Tensor, far: int) -> tuple[Frame, Tensor, Tensor, float]:

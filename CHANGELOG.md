@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+- **HDZero has its own setting: "Remove breakup sparkles".** On by default for HDZero
+  recordings (`--no-look-sparkle-repair` turns it off). The coloured blocks and bands HDZero
+  shows on a weak link are found on its 8x8 block grid and rebuilt from the frames around
+  them; frames without any are handed on bit for bit.
+- **HDZero recordings at 90 fps play at the right speed.** These files state 180 fps, so they
+  were not recognised as HDZero and the output would have played twice as fast.
+
 ## 0.2.2 (2026-12-25)
 
 - **Learned cleaning on GTX 16 cards.** On a GTX 1660 it stopped right after "Cleaning..."

@@ -1075,8 +1075,8 @@ class MainWindow(QMainWindow):
             self._set_status(clip, HDZERO_NOTE)
             clip.item.setToolTip(
                 "The frame rate, picture size or detail matches an HDZero digital recording. "
-                "It has none of the analog damage, so it is upscaled and given the look "
-                "without the analog repair and cleaning. Select it and press Clean as analog "
+                "Its breakup sparkles are removed (the HDZero settings), then it is upscaled and "
+                "given the look, without the analog repair and cleaning. Press Clean as analog "
                 "to clean it like an analog recording instead."
             )
         elif origin.digital and clip.state == WAITING:
