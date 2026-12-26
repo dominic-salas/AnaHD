@@ -31,7 +31,7 @@ from anahd.pipeline import Measured, Options, _full_range, _windows, measure
 from .grade import to_rgb
 from .osd import Redraw
 from .params import RemasterParams
-from .stage import RADIUS, Frame, Remaster, SteadyWarp, superview_grid
+from .stage import RADIUS, Frame, Remaster, RowWarp, superview_grid
 
 CLEAN_RADIUS = 3  # the restorer's neighbours (CleanConfig.radius)
 STEADY_REACH = 0.5  # seconds each side measured for the preview's stabilisation
@@ -143,26 +143,27 @@ def _plain(
     return rs(y, h, w), rs(u, h // 2, w // 2), rs(v, h // 2, w // 2)
 
 
-def _steady(c: _Clip, path: Path, m: _Moment, amount: float) -> SteadyWarp:
-    """The A2 steadying measured over a second around the frame, as warps for the five
-    frames of the moment."""
-    from anahd import steady as st
+def _steady(c: _Clip, path: Path, m: _Moment, amount: float) -> RowWarp:
+    """The wobble measured over a second around the frame, as warps for the five frames of
+    the moment."""
+    from anahd import steady, wobble
 
-    cfg = st.SteadyConfig()
     reach = round(STEADY_REACH * c.fps)
     begin = max(0, m.first - reach)
     start = None if begin == 0 else (begin - 0.5) / c.fps
     count = len(m.frames) + 2 * reach
-    crop = c.meas.crop
+    crop, samples = c.meas.crop, c.meas.samples
     frames = read_frames(path, c.info, crop, start=start, duration=count / c.fps)
-    ignore = c.meas.osd | st.static_mask(c.meas.samples)
-    steps = st.measure((_full_range(f, c.info).y for f in frames), ignore, cfg)
-    plan = st.plan(steps, crop.width, crop.height, cfg)
+    ignore = c.meas.osd | steady.static_mask(samples)
+    steps = wobble.measure((_full_range(f, c.info).y for f in frames), ignore)
     off = m.first - begin
-    sl = slice(off, off + len(m.frames))
-    sub = st.Plan(plan.cx[sl], plan.cy[sl], plan.ca[sl], plan.zoom, plan.strength[sl])
-    return SteadyWarp.from_plan(
-        sub, amount, (crop.width, crop.height), c.meas.size, torch.device("cuda")
+    return RowWarp.from_plan(
+        wobble.plan(steps, crop.width).part(slice(off, off + len(m.frames))),
+        wobble.loose_picture(samples, c.meas.osd),
+        amount,
+        (crop.width, crop.height),
+        c.meas.size,
+        torch.device("cuda"),
     )
 
 

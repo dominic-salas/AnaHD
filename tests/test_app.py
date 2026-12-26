@@ -853,7 +853,8 @@ def test_speed_and_warning_follow_the_settings(window: MainWindow) -> None:
         RemasterParams(motion_blur=39, stabilisation=50, superview="stretch", sharpen=50),
         announce=True,
     )
-    assert "about 16 fps" in panel.speed.text()  # slower, still inside the 12-minute rule
+    text = panel.speed.text()  # with smoothness on top of the rest: past the 12-minute rule
+    assert "about 13 fps" in text and "Below 15 fps" in text
 
 
 def test_each_effect_shows_its_speed_cost(window: MainWindow) -> None:
