@@ -233,7 +233,8 @@ def test_a_failure_says_why_on_the_page(window: MainWindow, tmp_path: Path) -> N
     clip.state = CLEANING
     window._failed(clip.path, "FFmpeg: No space left on device")
     assert not window._hint.isHidden()
-    assert window._hint.text() == "FFmpeg: No space left on device"
+    plain, said = window._hint.text().split("\n")
+    assert "disk is full" in plain and said == "FFmpeg: No space left on device"
 
 
 def test_closing_while_busy_hides_to_the_tray(
@@ -733,9 +734,9 @@ def test_classic_cleaning_is_a_choice_made_before_clean(
 
     started: list[tuple[object, ...]] = []
     monkeypatch.setattr(window._runner, "start", lambda *a: started.append(a))
-    assert window._engine_label.text() == "Cleaning: Learned (v6)"  # the default
+    assert window._engine_button.value() == "Learned"  # the default
     window._set_engine("classic")
-    assert window._engine_label.text() == "Cleaning: Classic"
+    assert window._engine_button.value() == "Classic"
     c = _clip(window, tmp_path)
     window._start_all()
     assert started[0][4] is False
@@ -1315,7 +1316,7 @@ def test_side_button_over_the_preview_does_not_move_the_divider(sidebuttons: Mai
     win = sidebuttons
     win._go(RESULTS_PAGE)
     wipe = win._results_page.findChildren(Wipe)[0]
-    before = wipe._split
+    before = wipe.split
     QTest.mouseClick(wipe, Qt.MouseButton.BackButton, pos=QPoint(3, 3))
-    assert wipe._split == before
+    assert wipe.split == before
     assert win._pages.currentIndex() == CLIPS_PAGE

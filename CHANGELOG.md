@@ -10,6 +10,23 @@
   icon is drawn on whole pixels, so it is sharp at taskbar size.
 - **Progress on the taskbar.** The AnaHD taskbar button fills up while clips are cleaned and
   flashes when they are done and the window is not in front.
+- **Dropping clips works anywhere on the window.** Only the clip list took them: on the start
+  screen, which asks for a drop, nothing happened. A folder without recordings of its own (an
+  SD card) is now looked through two folders deep, and a drop with nothing usable in it says so.
+- **The window fits laptop screens.** It needed 1489 pixels of width with a cut selected, more
+  than a 1366x768 screen or Full HD at 150% has. It now needs about 1160, long folder names no
+  longer widen it, and selecting a cut no longer moves the columns.
+- **A start screen that shows what AnaHD does:** one frame of a real flight, before and after.
+- **Errors in plain words, on the page.** No usable graphics card, a full disk, a protected
+  folder and a damaged file each say what to do. A file that can't be read no longer shows
+  the last clip's picture, is not counted by Clean, and no longer stops other clips' reading.
+- **Help menu:** the guide, newer versions, the app's version, and Report a problem, which
+  opens a filled-in GitHub issue in the browser to check and submit. AnaHD sends nothing itself.
+  Errors are kept in `%LOCALAPPDATA%\AnaHD\anahd.log`.
+- **Tidier controls.** The steps stay centred, the footer's choices are single buttons with the
+  present choice ticked, and Reset and the estimated speed stay in sight while the settings
+  scroll. The TensorRT offer waits until there are clips.
+- **Updating removes the old version's libraries.** Earlier installers left some behind.
 
 ## 0.2.2 (2026-12-25)
 

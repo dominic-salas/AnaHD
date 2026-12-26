@@ -171,6 +171,7 @@ def stylesheet(p: Palette, fonts: Fonts) -> str:
     QLabel[role="data"] {{ color: {p.muted}; font-family: {mono}; font-size: 8.5pt; }}
     QLabel[role="warning"] {{ color: {p.warning}; font-size: 10pt; }}
     QLabel[role="error"] {{ color: {p.error}; font-size: 10pt; font-weight: 600; }}
+    QLabel[role="problem"] {{ color: {p.error}; font-size: 10pt; }}
     QLabel[role="hero"] {{ font-size: 13pt; }}
     QLabel[role="heading"] {{ color: {p.heading}; font-family: {display}; font-size: 24pt;
         font-weight: 800; }}
@@ -203,6 +204,10 @@ def stylesheet(p: Palette, fonts: Fonts) -> str:
     QPushButton[flat="true"]:disabled {{ color: {p.field}; }}
     QPushButton[link="true"] {{ color: {p.heading}; text-decoration: underline; }}
     QPushButton[compact="true"] {{ padding: 7px 8px; }}
+    QPushButton[tight="true"] {{ padding: 0; font-size: 10pt; }}
+    QPushButton[role="choice"]:hover {{ background: {p.surface}; border-color: {p.border}; }}
+    QLabel[role="value"] {{ color: {p.heading}; font-weight: 600; }}
+    QLabel[role="value"]:disabled {{ color: {p.field}; }}
     QPushButton::menu-indicator {{ image: none; width: 0; }}
     QPushButton[flat="true"]:hover {{ color: {p.heading}; }}
 

@@ -594,7 +594,9 @@ def join(parts: list[Path], out: Path) -> None:
     try:
         cmd = [require("ffmpeg"), "-nostdin", "-v", "error", "-f", "concat", "-safe", "0"]
         cmd += ["-i", str(listing), "-c", "copy", "-movflags", "+faststart", "-y", str(out)]
-        run = subprocess.run(cmd, capture_output=True, text=True, creationflags=NO_WINDOW)
+        run = subprocess.run(
+            cmd, capture_output=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW
+        )
         if run.returncode != 0:
             raise MediaError(f"could not join the cleaned parts: {run.stderr.strip()}")
     finally:

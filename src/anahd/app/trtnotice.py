@@ -11,9 +11,11 @@ from __future__ import annotations
 import webbrowser
 
 from PySide6.QtCore import QSettings, QThread, Signal
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QPushButton
 
 from anahd.app import theme
+from anahd.app.elide import ElidedLabel
+from anahd.app.notice import MARGIN
 from anahd.errors import AnaHDError
 from anahd.gpu import trt
 
@@ -46,7 +48,7 @@ class TensorRTNotice(QFrame):
         self._installer: _Installer | None = None
         self.setProperty("role", "header")
         self.setFixedHeight(40)
-        self._text = QLabel(
+        self._text = ElidedLabel(
             "TensorRT (free, from NVIDIA) was not found. AnaHD works without it; "
             "with it, longer clips clean about 5% faster."
         )
@@ -59,15 +61,19 @@ class TensorRTNotice(QFrame):
         self._page.clicked.connect(lambda: webbrowser.open(trt.DOWNLOAD_PAGE))
         self._hide.clicked.connect(self._dismiss)
         row = QHBoxLayout(self)
-        row.setContentsMargins(24, 0, 16, 0)
-        row.addWidget(self._text)
-        row.addStretch(1)
+        row.setContentsMargins(MARGIN, 0, 16, 0)
+        row.addWidget(self._text, 1)
         for item in (self._get, self._page, self._hide):
             row.addWidget(item)
-        self.setVisible(self._wanted())
+        self._missing = not trt.available()
+        self.setVisible(False)
 
-    def _wanted(self) -> bool:
-        return not trt.available() and not self._settings.value(DISMISSED, False, type=bool)
+    def offer(self, on: bool) -> None:
+        """Whether this is the time for it: not on the start screen, and not on a PC that
+        can't use it. A download already going stays in sight."""
+        busy = self._installer is not None and self._installer.isRunning()
+        dismissed = bool(self._settings.value(DISMISSED, False, type=bool))
+        self.setVisible(busy or (on and self._missing and not dismissed))
 
     def _dismiss(self) -> None:
         self._settings.setValue(DISMISSED, True)
@@ -93,4 +99,5 @@ class TensorRTNotice(QFrame):
 
     def _done(self) -> None:
         if trt.refresh().ok:
+            self._missing = False
             self.hide()  # the next clip uses it; nothing more to say

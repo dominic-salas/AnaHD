@@ -33,6 +33,7 @@ from types import ModuleType
 from typing import Any
 
 from anahd.errors import AnaHDError
+from anahd.media import NO_WINDOW
 
 log = logging.getLogger("anahd.trt")
 
@@ -146,9 +147,11 @@ def _driver() -> str:
         out = subprocess.run(
             ["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=15,
             check=True,
+            creationflags=NO_WINDOW,  # no console window flashing up beside the app
         ).stdout.strip()
         return out.splitlines()[0] if out else "unknown"
     except (OSError, subprocess.SubprocessError):
