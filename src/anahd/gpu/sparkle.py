@@ -29,7 +29,9 @@ from anahd.gpu import ops
 
 WEIGHTS = Path(__file__).with_name("sparkle.pt")
 BLOCK = 8  # the codec's block, in the camera's own pixels
-RIM = 7  # px: the recording's outermost lines are dark and do not move with the picture
+# px: the outermost lines of a recording are dark and do not move with the picture; in the
+# HDZero goggles' files that is the last six rows and a column or so at the sides.
+RIM, RIM_BELOW = 2, 7
 
 
 def block_size(height: int, fps: float) -> float:
@@ -68,7 +70,7 @@ class Blocks:
         self.cols_c = _cover(w // 2, size, cut_x / 2).to(dev)
         self.keep = keep
         self.rim = torch.ones_like(keep)
-        self.rim[RIM:-RIM, RIM:-RIM] = 0.0
+        self.rim[RIM:-RIM_BELOW, RIM:-RIM] = 0.0
         self.osd_near = ops.dilate(1.0 - keep, 3)
         # The moving picture alone, for following motion: no OSD, no rim, both of which
         # stand still and would hold the motion around them back.
@@ -186,6 +188,7 @@ class SparkleConfig:
     moving: float = 0.4  # px per frame: ... if the others move at least this much
     match_sigma: float = 10.0  # difference from the sources' consensus halving a weight
     second_hand: float = 0.02  # weight of a rebuilt block as a source, next to a recorded one
+    stray: float = 8.0  # px: motion this far off the camera's own is halved towards it
     overlay: float = 20.0  # a pixel this close to its neighbours, unmoved, is OSD: kept
 
 
@@ -245,6 +248,7 @@ class SparkleRepair:
         self.osd_near, self.rim = blocks.osd_near, blocks.rim
         # The rim is rebuilt unmoved, which proves nothing about a moving picture there.
         self.rim_blocks = blocks.mean(blocks.rim) > 0
+        self.still: Frame | None = None  # the rim as last seen undamaged
         h, w = blocks.h, blocks.w
         self.grid = _grid(w, h, dev)
         self.grid_c = _grid(w // 2, h // 2, dev)
@@ -387,12 +391,22 @@ class SparkleRepair:
                 est, bad = self._estimate(h, flow, bad)
             else:
                 est, bad = self._estimate(h, self._fill_flow(h.flow, bad), bad)
+        self._see_rim(h.raw, h.bad)
         n = int(bad.sum())
         if n == 0:
             return h.raw, none  # nothing found: the recording, bit for bit
         self.stats.touched += 1
         self.stats.blocks += n
         return self._paste(h.raw, bad, *est, overlay=self._overlay(h)), bad
+
+    def _see_rim(self, f: Frame, bad: Tensor) -> None:
+        if self.still is None:
+            self.still = Frame(f.y.clone(), f.u.clone(), f.v.clone())
+        ok = (self._soft(bad) == 0) & (self.rim > 0)
+        half = F.max_pool2d(1.0 - ok[None, None].float(), 2)[0, 0] == 0
+        s = self.still
+        s.y = torch.where(ok, f.y, s.y)
+        s.u, s.v = torch.where(half, f.u, s.u), torch.where(half, f.v, s.v)
 
     def _share(self, n: int) -> float:
         o = self.held.get(n)
@@ -435,7 +449,8 @@ class SparkleRepair:
                 return None
             tint = torch.maximum((c.u - f.raw.u).abs(), (c.v - f.raw.v).abs())
             tint = F.interpolate(tint[None, None], scale_factor=2)[0, 0]
-            return torch.maximum((c.y - f.raw.y).abs(), tint) < self.cfg.overlay
+            # Colour is at half size: around a thin stroke it is partly the damage's.
+            return torch.maximum((c.y - f.raw.y).abs(), tint / 3) < self.cfg.overlay
 
         # On both sides: a repeated frame shows the same damage, but only on one.
         before = [m for m in (same(h.n - 1), same(h.n - 2)) if m is not None]
@@ -495,7 +510,32 @@ class SparkleRepair:
             est = ops.gaussian((small * good).flatten(0, 1), sigma).view_as(small)
             sure = (den / 0.3).clamp(max=1.0)
             out = out + (est / den.clamp_min(1e-6) - out) * sure
+        # Motion followed across damage can go wild: far from what the camera as a whole
+        # did, the whole has the say.
+        whole = self._camera(small, good)
+        off = (out - whole).square().sum(1, keepdim=True).sqrt()
+        out = whole + (out - whole) / (1.0 + (off / self.cfg.stray) ** 2)
         return F.interpolate(out, size=flow.shape[-2:], mode="bilinear", align_corners=False)
+
+    def _camera(self, cells: Tensor, good: Tensor) -> Tensor:
+        """The one smooth motion (a quadratic in x and y) most good cells agree on."""
+        ny, nx = good.shape
+        y, x = torch.meshgrid(
+            torch.linspace(-1, 1, ny, device=good.device),
+            torch.linspace(-1, 1, nx, device=good.device),
+            indexing="ij",
+        )
+        a = torch.stack([torch.ones_like(x), x, y, x * x, x * y, y * y], -1).view(1, -1, 6)
+        v = cells.flatten(2).transpose(1, 2)  # (S, cells, 2)
+        w = good.reshape(1, -1, 1).expand(len(cells), -1, 1)
+        eye = 1e-3 * torch.eye(6, device=good.device)
+        fit = v
+        for _ in range(6):
+            left = (a * w).transpose(1, 2) @ a + eye
+            fit = a @ torch.linalg.solve(left, (a * w).transpose(1, 2) @ v)
+            miss = (v - fit).square().sum(-1, keepdim=True)
+            w = good.reshape(1, -1, 1) / (1.0 + miss / 2.0)
+        return fit.transpose(1, 2).view_as(cells)
 
     def _fill_flow(self, flow: Tensor, bad: Tensor) -> Tensor:
         """The motion under bad blocks, from the good ones around them."""
@@ -518,7 +558,7 @@ class SparkleRepair:
     ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
         """``frames`` moved onto the centre frame, and where each shows picture (``keep``)."""
         s, (h, w) = len(frames), (self.b.h, self.b.w)
-        e = float(RIM)
+        e = float(RIM_BELOW)
         g = _norm(_indoors(self.grid + flow, e))
         gc = _norm(_indoors(self.grid_c + ops.area_half(flow) * 0.5, e / 2))
         area = self.b.keep if keep is None else keep
@@ -625,6 +665,10 @@ class SparkleRepair:
     ) -> Frame:
         m = self._soft(bad)
         mc = F.max_pool2d(m[None, None], 2)[0, 0]
+        if self.still is not None:
+            rim, rim_c = self.rim > 0, self.rim[::2, ::2] > 0
+            y = torch.where(rim, self.still.y, y)
+            u, v = torch.where(rim_c, self.still.u, u), torch.where(rim_c, self.still.v, v)
         m = m * (self.b.keep if overlay is None else 1.0 - overlay)
         # Chroma under OSD strokes: theirs, unless less than half the spot is OSD.
         mc = mc * (1.0 if overlay is None else (ops.area_half(overlay) < 0.75))
