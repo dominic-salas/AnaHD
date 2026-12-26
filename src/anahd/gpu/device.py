@@ -54,8 +54,8 @@ def cuda_device() -> torch.device:
     """The GPU to clean on, or a plain explanation of why there is none."""
     if not torch.cuda.is_available():
         raise NoGpuError(
-            "no NVIDIA graphics card found, or its driver is too old (CUDA 12.8 or newer "
-            "is needed): install NVIDIA's newest driver, or use the command line's --cpu (slow)"
+            "no NVIDIA graphics card found, or its driver is too old: "
+            "install NVIDIA's newest driver, or use the command line's --cpu (slow)"
         )
     capability = torch.cuda.get_device_capability()
     if not runs_on(capability, torch.cuda.get_arch_list()):

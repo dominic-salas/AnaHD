@@ -150,7 +150,8 @@ Every remaster setting has a flag (`--look-warmth 20`, `--look-motion-blur 39`,
 
 ## If something goes wrong
 
-- **"No NVIDIA graphics card found".** AnaHD needs a GTX 16 or RTX 20 series card or newer.
+- **AnaHD says it needs an NVIDIA card, or that the card or driver is too old.** It needs a
+  GTX 16 or RTX 20 series card or newer.
   With such a card, install the newest [NVIDIA driver](https://www.nvidia.com/en-us/drivers/)
   and restart the PC.
 - **"Can't be read" on a clip.** The file is damaged, not fully copied, or was cut off when

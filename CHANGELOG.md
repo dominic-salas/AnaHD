@@ -17,7 +17,8 @@
   than a 1366x768 screen or Full HD at 150% has. It now needs about 1160, long folder names no
   longer widen it, and selecting a cut no longer moves the columns.
 - **A start screen that shows what AnaHD does:** one frame of a real flight, before and after.
-- **Errors in plain words, on the page.** No usable graphics card, a full disk, a protected
+- **Errors in plain words, on the page.** No usable graphics card (or one, or a
+  driver, that is too old; said at the start), a full disk, a protected
   folder and a damaged file each say what to do. A file that can't be read no longer shows
   the last clip's picture, is not counted by Clean, and no longer stops other clips' reading.
 - **Help menu:** the guide, newer versions, the app's version, Report a problem and

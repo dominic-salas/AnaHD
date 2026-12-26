@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import urllib.parse
 import webbrowser
 from collections.abc import Iterator
@@ -21,7 +22,7 @@ from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QPixmap
 from PySide6.QtWidgets import QApplication, QWidget
 
 from anahd import bundle
-from anahd.app import problems
+from anahd.app import gpucheck, problems
 from anahd.app.cliplist import DETAILS, STATUS
 from anahd.app.elide import ElidedLabel
 from anahd.app.trtnotice import TensorRTNotice
@@ -46,7 +47,7 @@ def window(
     qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[MainWindow]:
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "appdata"))
-    monkeypatch.setattr(problems, "driver_missing", lambda: False)
+    monkeypatch.setattr(gpucheck, "why_not", lambda: "")
     win = MainWindow(QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat))
     yield win
     win._quitting = True
@@ -281,15 +282,84 @@ def test_no_graphics_card_is_said_once_for_every_clip(window: MainWindow, tmp_pa
     assert window._notice.text.text() == "No NVIDIA graphics card found: install a driver"
     assert "driver" in window._notice.action.text()
     assert window._tensorrt.isHidden()  # no use offering it on this PC
+    window._no_gpu(gpucheck.OLD_CARD.format(name="GTX 1080"))
+    assert window._notice.action.isHidden()  # a driver would not help
 
 
 def test_a_pc_without_a_driver_is_told_at_the_start(
     qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(problems, "driver_missing", lambda: True)
+    monkeypatch.setattr(gpucheck, "why_not", lambda: gpucheck.NO_CARD)
     win = MainWindow(QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat))
-    assert win._notice.text.text() == problems.NO_CARD and not win._notice.isHidden()
+    win._gpu_check.wait()
+    wait()
+    assert win._notice.text.text() == gpucheck.NO_CARD and not win._notice.isHidden()
     win._quit_now()
+
+
+class Driver:
+    """NVIDIA's driver library as gpucheck uses it."""
+
+    def __init__(self, version: int, card: tuple[int, int] = (8, 9), init: int = 0) -> None:
+        self.version, self.card, self.init = version, card, init
+
+    def cuDriverGetVersion(self, out: Any) -> int:
+        out._obj.value = self.version
+        return 0
+
+    def cuInit(self, _flags: int) -> int:
+        return self.init
+
+    def cuDeviceGet(self, out: Any, _number: int) -> int:
+        out._obj.value = 0
+        return 0
+
+    def cuDeviceGetAttribute(self, out: Any, attribute: int, _device: Any) -> int:
+        out._obj.value = self.card[attribute - 75]
+        return 0
+
+    def cuDeviceGetName(self, out: Any, _size: int, _device: Any) -> int:
+        out.value = b"NVIDIA GeForce GTX 1080"
+        return 0
+
+
+@pytest.mark.parametrize(
+    ("driver", "said"),
+    [
+        (Driver(12_080), ""),
+        (Driver(12_060, (7, 5)), ""),  # the GTX 1660 with driver 560.94 that is known to work
+        (Driver(13_000, (12, 0)), ""),  # RTX 50 series
+        (Driver(12_080, (6, 1)), "GTX 1080 is too old"),
+        (Driver(11_080), "driver on this PC is too old"),
+        (Driver(12_080, init=100), "this PC has none"),
+        (Driver(12_080, init=999), "CUDA error 999"),
+    ],
+)
+def test_a_card_or_driver_that_is_too_old_is_told_at_the_start(
+    driver: Driver, said: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(gpucheck, "_driver", lambda: driver)
+    why = gpucheck.why_not()
+    assert said in why and bool(said) == bool(why)
+
+
+def test_a_missing_driver_is_no_card(monkeypatch: pytest.MonkeyPatch) -> None:
+    def missing() -> Any:
+        raise OSError("nvcuda.dll")
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(gpucheck, "_driver", missing)
+    assert gpucheck.why_not() == gpucheck.NO_CARD
+
+
+@pytest.mark.gpu
+def test_a_card_that_cleans_gets_no_warning() -> None:
+    device = pytest.importorskip("anahd.gpu.device")
+    if not device.torch.cuda.is_available():
+        pytest.skip("needs a CUDA GPU")
+    device.cuda_device()
+    assert gpucheck.why_not() == ""
 
 
 def test_tensorrt_is_not_the_first_thing_offered(

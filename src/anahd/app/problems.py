@@ -2,18 +2,17 @@
 
 ``explain`` puts a plain sentence in front of the messages FFmpeg, CUDA and Windows give for
 common troubles; the original words follow, because a report needs them. ``remember`` keeps
-problems in a small log on this PC. Nothing is ever sent: ``report_url`` only opens a filled-in
-GitHub issue in the browser, for the user to read, change and submit (or not).
+problems in a small log on this PC. Nothing is posted by itself: ``report_url`` only opens
+a filled-in GitHub form in the browser, for the user to read, change and submit (or not).
+The details are part of that link, so GitHub gets them when the page opens.
 """
 
 from __future__ import annotations
 
-import ctypes
 import os
 import platform
 import re
 import subprocess
-import sys
 import time
 import urllib.parse
 from collections.abc import Iterable
@@ -30,11 +29,6 @@ STORE_UPDATES_URL = "ms-windows-store://downloadsandupdates"
 DRIVER_URL = "https://www.nvidia.com/en-us/drivers/"
 LOG_LIMIT = 200_000  # bytes; the oldest half goes when it grows past this
 URL_LIMIT = 6000  # characters of a link that browsers and GitHub both take
-
-NO_CARD = (
-    "AnaHD needs an NVIDIA graphics card (GTX 16 or RTX 20 series, or newer), and this PC "
-    "has none or its driver isn't installed. You can look around, but clips can't be cleaned."
-)
 
 # (what the message contains, what to tell the user), first match wins.
 _KNOWN = (
@@ -78,18 +72,6 @@ def explain(message: str) -> str:
 def updates_url() -> str:
     """Where a newer version comes from: the Store updates its own copy."""
     return STORE_UPDATES_URL if bundle.from_store() else RELEASES_URL
-
-
-def driver_missing() -> bool:
-    """Whether Windows has no NVIDIA driver at all (so no usable card either). Quick: loads
-    no PyTorch. False elsewhere, where the preview finds out."""
-    if sys.platform != "win32":
-        return False
-    try:
-        ctypes.WinDLL("nvcuda.dll")  # type: ignore[attr-defined,unused-ignore]
-    except OSError:
-        return True
-    return False
 
 
 # ----- the log -----

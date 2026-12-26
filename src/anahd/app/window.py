@@ -90,6 +90,7 @@ from anahd.app.eta import Eta
 from anahd.app.footer import Choice
 from anahd.app.framepreview import FramePreviewer, Request, Shown
 from anahd.app.frames import FrameReader, Pair, Probed, Still
+from anahd.app.gpucheck import GpuCheck
 from anahd.app.look import Brand, DotTitle, Spinner, StatusDot, app_icon
 from anahd.app.notice import MARGIN, Notice
 from anahd.app.player import PlayThread, Screen
@@ -361,8 +362,9 @@ class MainWindow(QMainWindow):
             self.restoreGeometry(geometry)  # type: ignore[arg-type, unused-ignore]
         self._refresh()
         self._update_speed()
-        if problems.driver_missing():
-            self._no_gpu(problems.NO_CARD)
+        self._gpu_check = GpuCheck()
+        self._gpu_check.unusable.connect(self._no_gpu)
+        self._gpu_check.start()
 
     # ----- layout -----
 
@@ -768,7 +770,7 @@ class MainWindow(QMainWindow):
         self._last_problem = why
         self._notice.say(
             problems.sentence(why),
-            "Get NVIDIA's driver",
+            "Get NVIDIA's driver" if "driver" in why else "",  # no use for a card too old
             lambda: webbrowser.open(problems.DRIVER_URL),
             role="problem",
             lasting=True,
@@ -1765,6 +1767,7 @@ class MainWindow(QMainWindow):
 
     def _shutdown(self) -> None:
         self._previewer.stop()
+        self._gpu_check.wait()
         self._stop_playing()
         self._runner.stop()
         self._reader.stop()
