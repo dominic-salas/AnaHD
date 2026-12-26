@@ -4,7 +4,8 @@ The camera reads a picture line by line, so while the quad vibrates each line is
 a slightly different place: straight walls bend, and bend differently in the next frame. One
 shift and roll per frame (``anahd.steady``) cannot undo that. Here the motion between frames
 is measured per row: tracked scene features, away from the OSD and anything fixed to the
-quad, are fitted with a shift and a roll at each of ``KNOTS`` heights. Each row's path over
+quad, are fitted with a shift, a slope and a curve along the row (a wide lens moves the sides of
+a picture differently from its middle) at each of ``KNOTS`` heights. Each row's path over
 time is smoothed over a few frames and the row is moved onto the smooth path.
 
 Only fast shaking is taken out. What decides whether a frame is a trick is its motion with
@@ -28,7 +29,8 @@ from anahd.media import Plane
 from anahd.steady import BoolMask, _ramp, _smooth, _window_min
 
 F64 = NDArray[np.float64]
-KNOTS = 28  # heights the motion is measured at; vibration bends a picture 2-3 times over
+KNOTS = 40  # heights the motion is measured at; vibration bends a picture 2-3 times over
+TERMS = 3  # along a row, with s from -1 (left edge) to 1: constant, s, s*s - 1/3
 FIXED_OUTLINE = 0.55  # share of samples' outlines that agree (scene 0.2-0.3, a duct 0.8+)
 BORDER_EASE = 0.05  # of the width: from no correction at the border to all of it
 
@@ -38,24 +40,28 @@ class WobbleConfig:
     features: int = 1000
     max_round_trip: float = 0.4  # px at the measuring size: tracked there and back
     min_features: int = 60
-    bend: float = 0.2  # how strongly neighbouring rows are held together
-    smooth_sigma: float = 2.0  # frames: shaking faster than about 5 Hz is removed
-    max_shift: float = 0.012  # of the picture width, for any row
+    # How strongly neighbouring rows are held together, for each of the TERMS. With fewer
+    # than ``plenty`` features (breakup, flat ground) they are held much more strongly.
+    hold: tuple[float, float, float] = (0.02, 0.1, 1.0)
+    plenty: int = 700
+    smooth_sigma: float = 2.0  # frames
+    max_shift: float = 0.02  # of the picture width, for any pixel
+    max_turn: float = 0.45  # degrees the picture as a whole may be turned, whatever it does
     # Motion with the shaking averaged away. Full correction below calm, none above busy.
     average_sigma: float = 2.0
     calm_shift: float = 0.03  # of the width per frame
     busy_shift: float = 0.07
-    calm_angle: float = 1.0  # degrees per frame (60 deg/s at 60 fps)
-    busy_angle: float = 2.0
+    calm_angle: float = 2.0  # degrees per frame (120 deg/s at 60 fps)
+    busy_angle: float = 3.0
     reach: int = 3  # frames around a trick that are left alone too
 
 
 @dataclass(frozen=True)
 class RowSteps:
-    """Motion from the previous frame to each one. ``move[i, k]``: right, down (source
-    pixels) and roll (the extra "down" at the picture's right edge) at knot ``k``."""
+    """Motion from the previous frame to each one, in source pixels. ``move[i, k, a, t]`` at
+    knot ``k``: axis ``a`` (0 right, 1 down), term ``t`` along the row (see ``TERMS``)."""
 
-    move: F64  # (N, KNOTS, 3)
+    move: F64  # (N, KNOTS, 2, TERMS)
     ok: BoolMask  # (N,) measured; the first frame has no predecessor
 
 
@@ -63,7 +69,7 @@ class RowSteps:
 class RowPlan:
     """Per-frame correction in the units of :class:`RowSteps`."""
 
-    move: F64  # (N, KNOTS, 3)
+    move: F64  # (N, KNOTS, 2, TERMS)
     strength: F64  # 0..1 per frame, for reports
 
     def part(self, frames: slice) -> RowPlan:
@@ -93,7 +99,8 @@ def _track(prev: Plane, cur: Plane, mask: Plane, cfg: WobbleConfig) -> tuple[F64
 
 
 def fit_rows(at: F64, moved: F64, size: tuple[int, int], cfg: WobbleConfig) -> F64:
-    """Shift and roll at each knot from features ``at`` (x, y) that ``moved`` by (dx, dy).
+    """Shift, slope and curve at each knot, (KNOTS, 2, TERMS), from features ``at`` (x, y)
+    that ``moved`` by (dx, dy).
     Robust to features that go their own way; rows without features follow their
     neighbours."""
     w, h = size
@@ -105,18 +112,18 @@ def fit_rows(at: F64, moved: F64, size: tuple[int, int], cfg: WobbleConfig) -> F
     hat[np.arange(n), k] = 1 - frac
     hat[np.arange(n), k + 1] = frac
     side = (at[:, 0] - w / 2) / (w / 2)
-    basis = np.hstack([hat, hat * side[:, None]])
-    bend = np.diff(np.eye(KNOTS), 2, axis=0)
-    slope = np.diff(np.eye(KNOTS), 1, axis=0)
-    hold = 1e-6 * np.eye(2 * KNOTS)
-    scale = 0.5 * n / KNOTS
-    hold[:KNOTS, :KNOTS] += scale * cfg.bend * bend.T @ bend
-    hold[KNOTS:, KNOTS:] += scale * 6.0 * slope.T @ slope
-    out = np.zeros((KNOTS, 3))
+    basis = np.hstack([hat, hat * side[:, None], hat * (side * side - 1 / 3)[:, None]])
+    scale = 0.5 * n / KNOTS * max(1.0, cfg.plenty / n) ** 4
+    hold = 1e-6 * np.eye(TERMS * KNOTS)
+    for t, order in enumerate((2, 1, 1)):  # the shift may lean, the others stay alike
+        differ = np.diff(np.eye(KNOTS), order, axis=0)
+        part = slice(t * KNOTS, (t + 1) * KNOTS)
+        hold[part, part] += scale * cfg.hold[t] * differ.T @ differ
+    out = np.zeros((KNOTS, 2, TERMS))
     for axis in (0, 1):
         z = moved[:, axis]
         weight = (np.abs(z - np.median(z)) < 0.12 * w).astype(np.float64)
-        fit = np.zeros(2 * KNOTS)
+        fit = np.zeros(TERMS * KNOTS)
         for _ in range(5):
             fit = np.linalg.solve(
                 basis.T @ (weight[:, None] * basis) + hold, basis.T @ (weight * z)
@@ -124,9 +131,7 @@ def fit_rows(at: F64, moved: F64, size: tuple[int, int], cfg: WobbleConfig) -> F
             left = np.abs(z - basis @ fit)
             spread = max(1.48 * float(np.median(left)), 0.5)
             weight = 1.0 / (1.0 + (left / (2 * spread)) ** 4)
-        out[:, axis] = fit[:KNOTS]
-        if axis == 1:
-            out[:, 2] = fit[KNOTS:]
+        out[:, axis] = fit.reshape(TERMS, KNOTS).T
     return out
 
 
@@ -171,8 +176,8 @@ def measure(
                 moves.extend(landed(3 * workers))
             prev = cur
         moves.extend(landed(0))
-    none = np.zeros((KNOTS, 3))
-    move = np.array([none if m is None else m for m in moves]).reshape(-1, KNOTS, 3)
+    none = np.zeros((KNOTS, 2, TERMS))
+    move = np.array([none if m is None else m for m in moves]).reshape(-1, KNOTS, 2, TERMS)
     return RowSteps(move, np.array([m is not None for m in moves], dtype=bool))
 
 
@@ -181,11 +186,13 @@ def plan(steps: RowSteps, width: int, cfg: WobbleConfig | None = None) -> RowPla
     cfg = cfg or WobbleConfig()
     n = len(steps.move)
     if n == 0:
-        return RowPlan(np.zeros((0, KNOTS, 3)), np.zeros(0))
+        return RowPlan(np.zeros((0, KNOTS, 2, TERMS)), np.zeros(0))
     ok = steps.ok.astype(np.float64)
     ok[0] = 1.0  # the path's origin
-    mean = steps.move.mean(axis=1)
-    slow = np.stack([_smooth(c, cfg.average_sigma) for c in mean.T], axis=1)
+    mean = steps.move.mean(axis=1)  # over the rows
+    slow = _over_time(
+        np.stack([mean[:, 0, 0], mean[:, 1, 0], mean[:, 1, 1]], axis=1), cfg.average_sigma
+    )
     shift = np.hypot(slow[:, 0], slow[:, 1]) / width
     angle = np.degrees(np.abs(slow[:, 2])) / (width / 2)
     calm = np.minimum(
@@ -194,12 +201,27 @@ def plan(steps: RowSteps, width: int, cfg: WobbleConfig | None = None) -> RowPla
     trusted = _window_min(calm * ok, cfg.reach)
     strength = np.minimum(np.clip(_smooth(trusted, 1.5), 0.0, 1.0), trusted)
 
-    path = np.cumsum(steps.move, axis=0).reshape(n, -1)
-    smooth = np.stack([_smooth(c, cfg.smooth_sigma) for c in path.T], axis=1)
-    move = (smooth - path).reshape(n, KNOTS, 3) * strength[:, None, None]
+    path = np.cumsum(steps.move, axis=0)
+    # Smoothing twice over (2S - SS) follows a real turn's start and end closely: a plain
+    # average would cut those corners.
+    once = _over_time(path, cfg.smooth_sigma)
+    move = 2 * once - _over_time(once, cfg.smooth_sigma) - path
+    move *= strength[:, None, None, None]
+    # No pixel moves further than max_shift, and the picture never turns more than max_turn.
     limit = cfg.max_shift * width
-    move = np.clip(move, -limit, limit)
+    furthest = np.abs(move).sum(axis=3, keepdims=True)
+    move *= np.minimum(1.0, limit / np.maximum(furthest, 1e-9))
+    turn = move[:, :, 1, 1].mean(axis=1)
+    most = np.radians(cfg.max_turn) * width / 2
+    move[:, :, 1, 1] += (np.clip(turn, -most, most) - turn)[:, None]
     return RowPlan(move, strength)
+
+
+def _over_time(x: F64, sigma: float) -> F64:
+    """Every column of ``x`` (frames first) smoothed over the frames."""
+    flat = x.reshape(len(x), -1)
+    out = np.stack([_smooth(c, sigma) for c in flat.T], axis=1)
+    return np.asarray(out.reshape(x.shape), dtype=np.float64)
 
 
 def loose_picture(samples: list[Plane], osd: BoolMask) -> NDArray[np.float32]:
