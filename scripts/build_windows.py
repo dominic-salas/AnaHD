@@ -15,16 +15,17 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
-import struct
 import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from logo import write_ico, write_wizard
 from third_party import runtime_distributions
 
 ROOT = Path(__file__).resolve().parent.parent
 APP_NAME = "AnaHD"
+PUBLISHER = "Dominic Salas"
 CLI_NAME = "anahd-cli"  # not "anahd": Windows file names ignore case (AnaHD.exe)
 # Never needed by the product: training (and the SeedVR2 teacher), the optional SPAN path.
 EXCLUDE = (
@@ -39,30 +40,29 @@ EXCLUDE = (
 RAFT = "raft_small_C_T_V2-01064c6d.pth"
 
 
-def write_icon(path: Path) -> None:
-    """A multi-size .ico with PNG images (Windows Vista and later), drawn by the app."""
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtCore import QBuffer, QIODevice
-    from PySide6.QtWidgets import QApplication
-
-    from anahd.app.look import SIZES, icon_pixmap
-
-    _ = QApplication.instance() or QApplication([])
-    images = []
-    for size in SIZES:
-        buffer = QBuffer()
-        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-        icon_pixmap(size).save(buffer, "PNG")
-        images.append((size, bytes(buffer.data().data())))
-    header = struct.pack("<HHH", 0, 1, len(images))
-    offset = len(header) + 16 * len(images)
-    entries, blobs = b"", b""
-    for size, png in images:
-        side = 0 if size >= 256 else size  # 0 means 256 in the ICO format
-        entries += struct.pack("<BBBBHHII", side, side, 0, 0, 1, 32, len(png), offset)
-        blobs += png
-        offset += len(png)
-    path.write_bytes(header + entries + blobs)
+def write_version(path: Path, name: str, description: str, version: str) -> Path:
+    """The program's version resource. ``description`` is the name Task Manager, the "Open
+    with" list and Windows' own prompts show; without it they show the bare file name."""
+    numbers = (*(int(part) for part in version.split(".")), 0, 0, 0, 0)[:4]
+    strings = {
+        "CompanyName": PUBLISHER,
+        "FileDescription": description,
+        "FileVersion": version,
+        "InternalName": name,
+        "LegalCopyright": f"Copyright (c) 2026 {PUBLISHER}. MIT License.",
+        "OriginalFilename": f"{name}.exe",
+        "ProductName": APP_NAME,
+        "ProductVersion": version,
+    }
+    table = ", ".join(f"StringStruct({key!r}, {value!r})" for key, value in strings.items())
+    path.write_text(
+        f"VSVersionInfo(ffi=FixedFileInfo(filevers={numbers}, prodvers={numbers}, mask=0x3F, "
+        "flags=0, OS=0x40004, fileType=1, subtype=0, date=(0, 0)), kids=["
+        f"StringFileInfo([StringTable('040904B0', [{table}])]), "
+        "VarFileInfo([VarStruct('Translation', [0x409, 1200])])])\n",
+        encoding="utf-8",
+    )
+    return path
 
 
 def copy_ffmpeg(source: Path, target: Path) -> str:
@@ -152,6 +152,7 @@ def pyinstaller(
     name: str,
     module: str,
     icon: Path,
+    version: Path,
     *,
     windowed: bool,
     data: tuple[tuple[Path, str], ...] = (),
@@ -168,6 +169,7 @@ def pyinstaller(
             *(sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean"),
             "--windowed" if windowed else "--console",
             *("--name", name, "--icon", str(icon)),
+            *("--version-file", str(version)),
             *("--distpath", str(out), "--workpath", str(build / "work" / name)),
             *("--specpath", str(build), *excludes, *datas),
             str(launcher),
@@ -192,11 +194,20 @@ def main() -> int:
     shutil.rmtree(build, ignore_errors=True)
     build.mkdir(parents=True)
     icon = build / "anahd.ico"
-    write_icon(icon)
+    write_ico(icon)
+    write_wizard(build)
+    app_version = write_version(build / "app_version.txt", APP_NAME, APP_NAME, __version__)
+    cli_version = write_version(
+        build / "cli_version.txt", CLI_NAME, f"{APP_NAME} command line", __version__
+    )
     fonts = (ROOT / "src" / "anahd" / "app" / "fonts", "anahd/app/fonts")
-    app = pyinstaller(build, args.out, APP_NAME, "anahd.app", icon, windowed=True, data=(fonts,))
+    app = pyinstaller(
+        build, args.out, APP_NAME, "anahd.app", icon, app_version, windowed=True, data=(fonts,)
+    )
     # The command-line tool, in the same folder: its own small exe, the app's libraries.
-    cli = pyinstaller(build, build / "cli", CLI_NAME, "anahd.cli", icon, windowed=False)
+    cli = pyinstaller(
+        build, build / "cli", CLI_NAME, "anahd.cli", icon, cli_version, windowed=False
+    )
     shutil.copy2(cli / f"{CLI_NAME}.exe", app / f"{CLI_NAME}.exe")
     shutil.copytree(cli / "_internal", app / "_internal", dirs_exist_ok=True)
     # OpenCV's own video I/O (an FFmpeg build of ~30 MB) is never used: FFmpeg does that.
