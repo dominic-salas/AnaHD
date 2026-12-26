@@ -13,16 +13,10 @@ runs on your PC.
 Windows 10 or 11, NVIDIA GTX 16 or RTX 20 series or newer. 1.8 GB download, about 5 GB
 installed. A 3-minute flight takes about 10 minutes on an RTX 4070 Ti.
 
-<p align="center"><img src="docs/breakup_before_after.png" alt="One frame with heavy breakup in AnaHD's preview: the recording (left of the line) and AnaHD (right of it)"></p>
+<p align="center"><img src="docs/before_after.png" alt="One frame at a playground, with a band of breakup: the recording (left) and AnaHD (right)"></p>
 
-One frame with heavy breakup, in the app's preview: the recording left of the line, AnaHD
-right of it. In motion: [46-second before/after video](https://dvsalas.com/assets/video/anahd-before-after.mp4).
-
-<p align="center"><img src="docs/before_after.png" alt="Plain upscale (left) and AnaHD (right), whole frame"></p>
-<p align="center"><img src="docs/before_after_detail.png" alt="Plain upscale (left) and AnaHD (right), 1:1 detail"></p>
-
-A cleaner recording. Left: its picture area upscaled with plain Lanczos. Right: AnaHD. Same frame of a
-daytime flight at 1920x1440 (4:3). Lower: a 1:1 crop of that frame, bare branches included.
+One frame with a band of breakup: the recording on the left, AnaHD at its default settings on
+the right. In motion: [19-second before/after video](https://dvsalas.com/assets/video/anahd-before-after.mp4).
 
 **Who it is for.** Pilots who fly analog without an action camera and want the recording
 they already have to look as good as it can. It does not turn analog into GoPro footage: if
@@ -69,7 +63,7 @@ file, compare its SHA-256 with `SHA256SUMS.txt` on the release page.
 
 ## Use
 
-<p align="center"><img src="docs/app.png" alt="AnaHD: the clips page with cut markers, the before/after preview and the remaster settings"></p>
+<p align="center"><img src="docs/app.png" alt="AnaHD: the clips page with a cut on the timeline, the before/after preview and the remaster settings"></p>
 
 **1 Clips.** Drop recordings (or folders) on the window or on the desktop shortcut.
 
