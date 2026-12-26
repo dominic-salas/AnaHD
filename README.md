@@ -291,9 +291,9 @@ checked against a pinned SHA-256. Building the installer and making a release:
 ## Support
 
 AnaHD is free. If it saved your footage and you'd like to say thanks, you can
-[buy me a coffee on Ko-fi](https://ko-fi.com/dvsalas)
-or join on [Patreon](https://www.patreon.com/dvsalas). A star on the repository makes it
-easier for other pilots to find.
+[buy me a coffee on Ko-fi](https://ko-fi.com/dvsalas) or support me on
+[Patreon](https://www.patreon.com/dvsalas). A star on the repository makes it easier for
+other pilots to find.
 
 ## Licences and credits
 
