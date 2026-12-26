@@ -1645,10 +1645,10 @@ class MainWindow(QMainWindow):
             ]
             share = sum(parts) / len(parts)
             index = next((i for i, c in enumerate(self._batch) if c.state == CLEANING), 0)
-            text = f"Cleaning {index + 1} of {len(self._batch)}   {share:.0%}"
+            text = f"Cleaning {index + 1} of {len(self._batch)}  {share:.0%}"
             finish = self._finish_time()
             if finish:
-                text += f"   done about {finish}"
+                text += f"  done at ~{finish}"
             self._overall.setValue(round(share * 1000))
             self._overall.setVisible(True)
             self._header_status.setText(text)

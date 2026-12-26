@@ -193,7 +193,7 @@ def test_the_steps_stay_in_the_middle_whatever_the_status(
 
     window._header_status.setText("")
     empty = middle()
-    window._header_status.setText("Cleaning 1 of 5   6%   done about 08:01")
+    window._header_status.setText("Cleaning 1 of 5  6%  done at ~08:01")
     assert abs(middle() - empty) <= 1 and abs(empty - 750) <= 12
 
 
