@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+- **Analog recordings from DJI Goggles 3 mods are cleaned.** Goggles 3 with an analog mod
+  (Tinkerglass) record their own 1920x1080 screen, and AnaHD took every 1920x1080 file for
+  HDZero: it was upscaled without the analog cleaning. A 4:3 picture between black bars with
+  no detail near the pixel grid is now cleaned as analog. HDZero's 16:9 1080p stays digital,
+  and so does anything unclear, a 16:9 analog picture included: use **Clean as analog** there.
+- **Goggles text beside the picture is not taken for picture.** The recording time or channel
+  in a black side bar made a 4:3 picture come out wider than 4:3, with part of the bar in it.
+  Both are checked on synthetic recordings only, not yet on a real one from these goggles.
+
 ## 0.2.2 (2026-12-25)
 
 - **Learned cleaning on GTX 16 cards.** On a GTX 1660 it stopped right after "Cleaning..."

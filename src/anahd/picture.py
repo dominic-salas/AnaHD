@@ -18,6 +18,15 @@ from anahd.media import Crop, Plane
 BoolMask = NDArray[np.bool_]
 
 MIN_FRAMES = 6
+SCREEN_LINES = 1080  # a recording of the goggles' own screen, not of the analog signal
+# Where such a screen shows a 4:3 picture, as shares of its height: full height, or
+# 1280x960 on 1920x1080 (Tinkerglass's "Native 2x").
+SCREEN_PICTURES = (1.0, 960 / 1080)
+BAR_LIT = 12  # a pixel brighter than this shows something, not a black bar
+BAR_FRAMES = 0.05  # a bar's pixel may be lit in this share of the frames (a menu opened)
+MIN_BAR_ROWS = 0.25  # of the rows are black in the bar beside a lit picture
+BESIDE = 64  # px: how much of the picture beside a bar is looked at
+FILLED = 0.97  # of the picture's place holds picture
 OSD_GROW = 4  # px around the OSD's strokes: their dark outline and halo
 OSD_FEATHER = 4  # px outside the OSD over which cleaning fades in
 POINT_GAP = 45  # px between a decimal point and the digits beside it
@@ -63,20 +72,55 @@ def detect_crop(frames: list[Plane], config: PictureConfig | None = None) -> Cro
     if len(frames) < 2:
         return whole
     frames = picture_frames(frames, config)
+    screen = _screen_picture(frames, config)
+    return screen or _lit_area(frames, config) or whole
+
+
+def _lit_area(frames: list[Plane], config: PictureConfig) -> Crop | None:
+    """The box around everything that is not a black bar; None if unsure."""
+    height, width = frames[0].shape
     stack = np.stack(frames).astype(np.float32)
     columns = _active_profile(stack, axis=1, config=config)
     rows = _active_profile(stack, axis=2, config=config)
     xs, ys = np.flatnonzero(columns), np.flatnonzero(rows)
     if len(xs) == 0 or len(ys) == 0:
-        return whole
+        return None
     x0, x1 = _inset(int(xs[0]), int(xs[-1]) + 1, width, config)
     y0, y1 = _inset(int(ys[0]), int(ys[-1]) + 1, height, config)
     if (
         x1 - x0 < config.min_active_fraction * width
         or y1 - y0 < config.min_active_fraction * height
     ):
-        return whole
+        return None
     return Crop(x0, y0, x1 - x0, y1 - y0)
+
+
+def _screen_picture(frames: list[Plane], config: PictureConfig) -> Crop | None:
+    """The 4:3 picture in a 1080-line recording of the goggles' screen, whose black side
+    bars can hold the goggles' own text (recording time, channel, battery): text would
+    count as picture in :func:`_lit_area`. None when the picture is not 4:3 between bars."""
+    height, width = frames[0].shape
+    if (width, height) != (SCREEN_LINES * 16 // 9, SCREEN_LINES):
+        return None
+    lit = np.mean([f > BAR_LIT for f in frames], axis=0, dtype=np.float32)
+    for share in SCREEN_PICTURES:
+        h = round(height * share)
+        w = h * 4 // 3
+        x, y = (width - w) // 2, (height - h) // 2
+        # Text leaves most of a bar's rows black right beside a lit picture. A picture that
+        # goes on past 4:3 does not, not even one with a black sky: that is dark on both sides.
+        if not all(
+            ((bar <= BAR_FRAMES).all(axis=1) & (beside.mean(axis=1) > 0.5)).mean() >= MIN_BAR_ROWS
+            for bar, beside in (
+                (lit[:, : x - EDGE], lit[:, x + EDGE : x + EDGE + BESIDE]),
+                (lit[:, x + w + EDGE :], lit[:, x + w - EDGE - BESIDE : x + w - EDGE]),
+            )
+        ):
+            continue
+        inside = _lit_area([f[y : y + h, x : x + w] for f in frames], config)
+        if inside and inside.width >= FILLED * w and inside.height >= FILLED * h:
+            return Crop(x + inside.x, y + inside.y, inside.width, inside.height)
+    return None
 
 
 def picture_frames(frames: list[Plane], config: PictureConfig | None = None) -> list[Plane]:
