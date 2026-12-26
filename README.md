@@ -168,6 +168,10 @@ AnaHD was built for my own flying. The recordings it was developed and tested on
   DVRs) and full-frame 16:9: all come out at the right shape (4:3 as 1920x1440, 16:9 as
   2560x1440) with every frame, at the recording's frame rate.
 
+- **DJI Goggles 3 with an analog mod** (Tinkerglass) record their own 1920x1080 screen. 4:3
+  pictures are recognised and cut out of it, checked on synthetic recordings only. A 16:9
+  picture is taken for HDZero: select the clip and press **Clean as analog**.
+
 **The digital check assumes a burned-in OSD.** If you fly analog with the OSD off, every
 clip will be flagged as digital: use **Include anyway**. If your digital system burns its
 OSD into the recording, those clips will not be flagged and will be cleaned like any other.

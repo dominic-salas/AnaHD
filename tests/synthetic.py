@@ -210,6 +210,9 @@ WIDE = Layout(1920, 1080, DVR_W, DVR_H, 0)  # a 16:9 camera filling the DVR fram
 NTSC = Layout(OUT_W, OUT_H, 720, 480, 0, 720, 480)
 PAL = Layout(OUT_W, OUT_H, 720, 576, 0, 720, 576)
 VGA = Layout(OUT_W, OUT_H, 640, 480, 0, 640, 480)
+# A recording of the DJI Goggles 3 screen with an analog mod: the 4:3 picture at full height
+# between the 1920x1080 screen's black bars, or "Native 2x", 1280x960 in the middle.
+SCREEN = Layout(OUT_W, OUT_H, 1440, 1080, 240, 1920, 1080)
 _BIG: list[NDArray[np.float32]] = []
 
 

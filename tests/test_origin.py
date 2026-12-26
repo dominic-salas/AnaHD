@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 
 import synthetic as syn
-from anahd.media import VideoInfo, probe
+from anahd.media import Crop, VideoInfo, probe
 from anahd.origin import Origin, judge
 from anahd.pipeline import Options, measure
 
@@ -21,10 +21,11 @@ def _judge(
     *,
     lines: int | None = 576,
     fps: int = syn.FPS,
+    frames: int = 120,
 ) -> Origin:
     """``lines``: 576 upscaled, like an analog goggle's recording; None: sharp, as a digital
     link's picture is."""
-    clip = syn.write_with(tmp_path / "rec.mp4", 120, truth, layout, lines=lines, fps=fps)  # type: ignore[arg-type]
+    clip = syn.write_with(tmp_path / "rec.mp4", frames, truth, layout, lines=lines, fps=fps)  # type: ignore[arg-type]
     info = probe(clip.path)
     return judge(info, measure(clip.path, info, Options()))
 
@@ -149,3 +150,44 @@ def test_too_few_textured_frames_decide_nothing() -> None:
     assert not judge(_info(1280, 720, "60/1"), m).hdzero  # type: ignore[arg-type]
     m.samples = [_plane("sharp")] * 2  # fewer than the three scored frames needed
     assert not judge(_info(1280, 720, "60/1"), m).hdzero  # type: ignore[arg-type]
+
+
+# ----- 1920x1080: HDZero, or an analog picture on a recording of the goggles' screen -----
+
+
+def test_an_analog_recording_of_a_goggles_screen_is_cleaned(tmp_path: Path) -> None:
+    """DJI Goggles 3 with an analog mod record their 1920x1080 screen."""
+    for lines in (480, 576):
+        o = _judge(tmp_path, syn.clean_frame, syn.SCREEN, lines=lines, frames=30)
+        assert not o.digital and not o.hdzero, (lines, o)
+
+
+def test_a_sharp_4_3_picture_at_1080_lines_stays_digital(tmp_path: Path) -> None:
+    o = _judge(tmp_path, syn.clean_frame, syn.SCREEN, lines=None, frames=30)
+    assert o.digital and o.hdzero, o
+
+
+class _Screen(_Looked):
+    def __init__(self, kind: str, width: int = 960) -> None:
+        super().__init__(kind)
+        self.crop = Crop((1280 - width) // 2, 0, width, 720)
+
+
+def test_a_1080_line_picture_is_analog_only_when_4_3_and_soft() -> None:
+    for fps in ("60/1", "50/1", "30/1", "60000/1001", "30000/1001"):
+        info = _info(1920, 1080, fps)
+        assert not judge(info, _Screen("analog")).hdzero, fps  # type: ignore[arg-type]
+        assert judge(info, _Screen("sharp")).hdzero, fps  # type: ignore[arg-type]
+        # HDZero 1080p is 16:9, and can be soft in the dark: always digital
+        for kind in ("sharp", "analog", "soft"):
+            assert judge(info, _Screen(kind, 1280)).hdzero, (fps, kind)  # type: ignore[arg-type]
+
+
+def test_a_1080_line_picture_too_flat_to_tell_stays_digital() -> None:
+    m = _Screen("analog")
+    m.samples = [np.full((720, 960), 120, np.uint8)] * 12
+    assert judge(_info(1920, 1080, "60/1"), m).hdzero  # type: ignore[arg-type]
+
+
+def test_90_fps_is_hdzero_whatever_the_picture() -> None:
+    assert judge(_info(1920, 1080, "90/1"), _Screen("analog")).hdzero  # type: ignore[arg-type]
