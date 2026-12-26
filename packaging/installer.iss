@@ -50,9 +50,9 @@ Name: "desktopicon"; Description: "Create a desktop shortcut (drop recordings on
 Source: "..\dist\AnaHD\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\AnaHD"; Filename: "{app}\AnaHD.exe"
+Name: "{group}\AnaHD"; Filename: "{app}\AnaHD.exe"; Comment: "Clean HD video from analog FPV recordings"
 Name: "{group}\Uninstall AnaHD"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\AnaHD"; Filename: "{app}\AnaHD.exe"; Tasks: desktopicon
+Name: "{autodesktop}\AnaHD"; Filename: "{app}\AnaHD.exe"; Comment: "Clean HD video from analog FPV recordings"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\AnaHD.exe"; Description: "Start AnaHD"; Flags: nowait postinstall skipifsilent
