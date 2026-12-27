@@ -190,6 +190,8 @@ def test_a_mere_doubt_in_a_clean_frame_changes_nothing(monkeypatch: pytest.Monke
     planes = (given[2].y, given[2].u, given[2].v)
     monkeypatch.setattr(repair, "_estimate", lambda *a, **k: (planes, second > 0.25, second))
     h = sp._Held(given[2], 2, torch.zeros(repair.b.ny, 1, dtype=torch.bool))
+    monkeypatch.setattr(repair, "_settled", lambda f, flow, frames: flow)
+    monkeypatch.setattr(repair, "_elsewhere", lambda h, bad: torch.zeros_like(bad))
     h.chance, flow = first, torch.zeros(4, 2, H, W)
     _, bad = repair._rebuild_little(h, first > 0.25, flow)
     assert bad.nonzero().tolist() == [[4, 9], [4, 10]]
@@ -266,3 +268,24 @@ def test_a_faint_patch_of_colour_goes() -> None:
     with torch.inference_mode():
         out = [g for f in given for g in repair.push(f)] + list(repair.flush())
     assert float((out[4].u[40:44, 80:88] - 128.0).abs().max()) < 1.5
+
+
+def test_what_the_next_frame_shows_nearby_is_no_noise() -> None:
+    """A thin pole that jumps between frames looks out of place; noise is never seen twice."""
+    clean = [np.full((H, W), 180.0, np.float32) for _ in range(3)]
+    for i, f in enumerate(clean):
+        f[:, 100 + 6 * i : 104 + 6 * i] = 10.0  # against the sky
+    clean[1][80:88, 200:208] = np.random.default_rng(3).uniform(0, 255, (8, 8))
+    grey = torch.full((H // 2, W // 2), 128.0)
+    given = [sp.Frame(torch.from_numpy(y), grey, grey) for y in clean]
+    repair = sp.SparkleRepair(
+        sp.Blocks(W, H, 8.0, torch.ones(H, W)), sp.load_net(torch.device("cpu")), _flow({})
+    )
+    none = torch.zeros(repair.b.ny, 1, dtype=torch.bool)
+    for n, f in enumerate(given):
+        repair.held[n] = sp._Held(f, n, none)
+    bad = torch.zeros(repair.b.ny, repair.b.nx, dtype=torch.bool)
+    bad[10, 13] = bad[10, 25] = bad[0, 13] = True  # the pole, the noise, the pole at the top
+    assert repair._elsewhere(repair.held[1], bad).nonzero().tolist() == [[0, 13], [10, 13]]
+    repair.held[1].stale = repair.held[2].stale = bad  # but not if it may be a leftover
+    assert not repair._elsewhere(repair.held[1], bad).any()

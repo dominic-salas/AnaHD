@@ -212,6 +212,9 @@ class SparkleConfig:
     tint: float = 1.0  # colour this far outside all the neighbours' is noise
     fringe: float = 0.1  # ... plus this much of the colour contrast around it
     shade: float = 6.0  # ... after a drift of the whole picture's colour of up to this much
+    again_there: float = 0.35  # a neighbour shows a block's surroundings too if they differ
+    #   by less than this share of their contrast ...
+    own: float = 10.0  # ... and the block itself by less than this on average
     text: float = 12.0  # OSD changes less than this from one frame to the next
     stands_out: float = 70.0  # ... and has at least this much contrast within 4 px
     overlay: float = 20.0  # a pixel this close to its neighbours, unmoved, is OSD: kept
@@ -512,7 +515,9 @@ class SparkleRepair:
         a shaking picture either look alone doubts good blocks too, so here a block must not
         be cleared by the second look and, unless there was damage just before or after, be
         close to certain, or doubted and next to one that is."""
-        est, found, again = self._estimate(h, self._fill_flow(flow, bad), wary=False)
+        flow = self._fill_flow(flow, bad)
+        flow = self._settled(h.raw, flow, [self._look(h.n + d) for d in h.offsets])
+        est, found, again = self._estimate(h, flow, wary=False)
         if h.chance is None:
             return est, bad
         held = (again > self.cfg.cleared) | self.rim_blocks
@@ -521,7 +526,63 @@ class SparkleRepair:
         sure = ops.dilate3((held & (h.chance > limit)).float()) > 0
         known = self.b.share > 0.2  # the others are all but covered by OSD
         doubted = bad & (~known | (held & (h.chance > self.cfg.bad)))
-        return est, ((doubted | found) & sure) | h.echo
+        bad = (doubted | found) & sure
+        return est, (bad & ~self._elsewhere(h, bad)) | h.echo
+
+    def _elsewhere(self, h: _Held, bad: Tensor) -> Tensor:
+        """Which of the ``bad`` blocks show something real after all: the frame before or
+        after has it too, not far away. A thin pole against the sky stands out as much as
+        noise does, and is as hard to follow, but noise is never seen twice."""
+        cfg, at = self.cfg, bad.nonzero()
+        out = torch.zeros_like(bad)
+        others = [n for n in (h.n - 1, h.n + 1) if n in self.held]
+        if len(at) == 0 or not others:
+            return out
+        r = round(self.b.size * 0.75)  # at half size: what is looked for is 3 blocks across
+        c, far = max(1, round(self.b.size * 0.28)), round(self.b.size * 1.9)
+        edge = r + far
+
+        def cut(p: Tensor, reach: int) -> Tensor:
+            p = F.pad(p[None], (edge,) * 4, mode="replicate")[0]
+            line = torch.arange(-reach, reach, device=p.device)
+            y, x = (((at[:, i] + 0.5) * self.b.size / 2).long() + edge for i in (0, 1))
+            y = y.clamp(max=p.shape[1] - edge)[:, None] + line
+            x = x.clamp(max=p.shape[2] - edge)[:, None] + line
+            return p[:, y[:, :, None], x[:, None, :]].transpose(0, 1)  # (k, 3, 2 reach, ..)
+
+        def half(f: Frame) -> Tensor:
+            return torch.stack((ops.area_half(f.y), f.u, f.v))
+
+        k = len(at)
+        here = cut(half(h.raw), r)
+        mean = here.mean((2, 3), keepdim=True)
+        here = here - mean
+        contrast = here.square().mean((2, 3)).amax(1).sqrt()
+        least = torch.full_like(contrast, torch.inf)
+        core = torch.full_like(contrast, torch.inf)
+        size = here[0].numel()
+        for n in others:
+            wide = cut(half(self.held[n].raw), r + far) - mean
+            flat = wide.reshape(1, k * 3, *wide.shape[2:])
+            same = F.conv2d(flat, here, groups=k)[0]
+            power = F.avg_pool2d(wide.square().sum(1, keepdim=True), 2 * r, 1)[:, 0] * (4 * r * r)
+            off = (power - 2.0 * same).flatten(1)
+            best, i = off.min(1)
+            miss = ((best + here.square().sum((1, 2, 3))) / size).clamp_min(0.0).sqrt()
+            dy, dx = i // same.shape[-1], i % same.shape[-1]
+            line = torch.arange(2 * r, device=i.device)
+            rows, cols = dy[:, None] + line, dx[:, None] + line
+            every = torch.arange(k, device=i.device)[:, None, None]
+            seen = wide.transpose(0, 1)[:, every, rows[:, :, None], cols[:, None, :]]
+            mid = slice(r - c, r + c)
+            own = (seen.transpose(0, 1) - here)[:, :, mid, mid].abs().mean((2, 3)).amax(1)
+            stale = self._leftover(h.n, n)
+            if stale is not None:  # noise can stay from one frame to the next
+                miss = torch.where(stale[at[:, 0], at[:, 1]], torch.inf, miss)
+            core = torch.where(miss < least, own, core)
+            least = torch.minimum(miss, least)
+        out[at[:, 0], at[:, 1]] = (least < cfg.again_there * contrast) & (core < cfg.own)
+        return out
 
     def _rebuild_much(self, h: _Held) -> tuple[Planes | None, bool]:
         """A badly damaged frame: what it should show, and whether nothing of it was left to
@@ -615,7 +676,13 @@ class SparkleRepair:
         x = self.b.measure(h.raw.y, h.raw.u, h.raw.v, ty, tu, tv, seen)
         p = torch.sigmoid(self.net(x[None]))[0]
         bad = self._mark(p, wary)
-        h.colour = [_span(tidy[1]), _span(tidy[2])]
+        # Parts of the quad itself do not move with the picture: what the neighbours show
+        # right there, unmoved, is no noise either.
+        hide = ops.area_half(torch.stack([self._soft(b) for _, b, _, _ in srcs])) > 0
+        h.colour = [
+            _span(torch.cat((t, torch.where(hide, t, torch.stack(o)))))
+            for t, o in zip(tidy[1:], ([s[0].u for s in srcs], [s[0].v for s in srcs]), strict=True)
+        ]
         if wary:  # faint noise blocks: not much out of place, but nowhere in the others
             bare = self.b.keep if h.raw.text is None else 1.0 - h.raw.text  # no OSD now
             beyond = self.b.mean(_outside(h.raw.y, *_span(tidy[0])) * bare)
@@ -640,6 +707,8 @@ class SparkleRepair:
             tint.append(q + drift)
         osd = 1.0 - self.b.keep if f.text is None else f.text
         clear = (F.max_pool2d(osd[None, None], 2)[0, 0] == 0) & (self.rim[::2, ::2] == 0)
+        if h.bad is not None and h.share <= cfg.again:  # all but clean: only next to damage
+            clear &= ops.area_half(self.b.paint(ops.dilate3(h.bad.float()))) > 0
         m = ops.box_mean(ops.dilate(((off > cfg.tint) & clear).float(), 3), 3) * clear
         return Frame(f.y, f.u + (tint[0] - f.u) * m, f.v + (tint[1] - f.v) * m, text=f.text)
 
