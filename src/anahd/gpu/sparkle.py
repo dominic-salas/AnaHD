@@ -520,7 +520,7 @@ class SparkleRepair:
         est, found, again = self._estimate(h, flow, wary=False)
         if h.chance is None:
             return est, bad
-        held = (again > self.cfg.cleared) | self.rim_blocks
+        held = again > self.cfg.cleared
         rough = any(o.share > self.cfg.again for o in self.held.values())
         limit = self.cfg.bad if rough else self.cfg.certain
         sure = ops.dilate3((held & (h.chance > limit)).float()) > 0
@@ -535,7 +535,7 @@ class SparkleRepair:
         noise does, and is as hard to follow, but noise is never seen twice."""
         cfg, at = self.cfg, bad.nonzero()
         out = torch.zeros_like(bad)
-        others = [n for n in (h.n - 1, h.n + 1) if n in self.held]
+        others = [n for n in (h.n - 1, h.n + 1, h.n - 2, h.n + 2) if n in self.held]
         if len(at) == 0 or not others:
             return out
         r = round(self.b.size * 0.75)  # at half size: what is looked for is 3 blocks across
@@ -581,7 +581,9 @@ class SparkleRepair:
                 miss = torch.where(stale[at[:, 0], at[:, 1]], torch.inf, miss)
             core = torch.where(miss < least, own, core)
             least = torch.minimum(miss, least)
-        out[at[:, 0], at[:, 1]] = (least < cfg.again_there * contrast) & (core < cfg.own)
+        out[at[:, 0], at[:, 1]] = (least < (cfg.again_there * contrast).clamp_min(cfg.own)) & (
+            core < cfg.own
+        )
         return out
 
     def _rebuild_much(self, h: _Held) -> tuple[Planes | None, bool]:
@@ -671,7 +673,7 @@ class SparkleRepair:
         gc = ops.area_half(good)
         tidy = (y + (wy - y) * good, u + (wu - u) * gc, v + (wv - v) * gc)
         idx = [min(i, len(srcs) - 1) for i in range(len(self.WINDOW))]
-        seen = torch.ones_like(good)[idx]
+        seen = good.amax(0, keepdim=True).expand_as(good)[idx]
         ty, tu, tv = (w[idx] for w in tidy)
         x = self.b.measure(h.raw.y, h.raw.u, h.raw.v, ty, tu, tv, seen)
         p = torch.sigmoid(self.net(x[None]))[0]
