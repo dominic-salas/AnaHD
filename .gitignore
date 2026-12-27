@@ -67,6 +67,8 @@ log[0-9]*.csv
 *.safetensors
 *.onnx
 *.pt
+# The breakup detector: 80 KB, trained here on this project's own footage
+!/src/anahd/gpu/sparkle.pt
 *.pth
 *.ckpt
 *.bin

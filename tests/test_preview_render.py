@@ -113,3 +113,19 @@ def test_preview_frame_equals_the_rendered_frame(tmp_path: Path) -> None:
     apart = float(np.abs(_blocks(other) - _blocks(rendered)).mean())
     print(f"defaults' preview against this render: colour blocks {apart:.2f}")
     assert apart >= 6.0
+
+
+def test_an_hdzero_preview_takes_the_digital_path_like_the_render(tmp_path: Path) -> None:
+    clip = syn.write_with(
+        tmp_path / "hdzero.mp4", 60, syn.without_osd(syn.WIDE, speed=10), syn.WIDE, lines=None
+    )
+    shown = _preview(clip.path, 0.5, RemasterParams())
+    messages: queue.Queue[tuple[Any, ...]] = queue.Queue()
+    out = tmp_path / "AnaHD_hdzero.mp4"
+    worker.work(str(clip.path), str(out), messages, [], False, True, RemasterParams().to_dict())  # type: ignore[arg-type]
+    after = _rgb(shown.after)
+    h, w = after.shape[:2]
+    rendered = list(syn.read_bgr(out, (w, h)))[round(shown.seconds * 60)][..., ::-1]
+    dy = np.abs(_luma(after) - _luma(rendered))
+    print(f"\nluma mean {dy.mean():.2f}, p99 {np.percentile(dy, 99):.1f}")
+    assert dy.mean() <= 2.0 and np.percentile(dy, 99) <= 12

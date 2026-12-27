@@ -173,7 +173,8 @@ def _parser() -> argparse.ArgumentParser:
         dest="digital",
         action="store_true",
         default=None,
-        help="a digital (HDZero) recording: upscale it without the analog repair and cleaning "
+        help="a digital (HDZero) recording: remove breakup sparkles and upscale it, without the "
+        "analog repair and cleaning "
         "(the default when the recording looks like HDZero)",
     )
     route.add_argument(
@@ -216,7 +217,10 @@ def _parser() -> argparse.ArgumentParser:
                 flag, choices=item["choices"], help=f"{item['label']} (default {item['default']})"
             )
         elif item["kind"] == "switch":
-            look.add_argument(flag, action="store_true", default=None, help=item["label"])
+            # Also --no-look-..., for a switch that is on by default.
+            look.add_argument(
+                flag, action=argparse.BooleanOptionalAction, default=None, help=item["label"]
+            )
         else:
             look.add_argument(flag, type=str, metavar="PATH", help=item["label"])
     return p
@@ -249,8 +253,7 @@ def remaster_args(params: RemasterParams) -> list[str]:
             continue
         flag = "--look-" + name.replace("_", "-")
         if item["kind"] == "switch":
-            if value:
-                out.append(flag)
+            out.append(flag if value else flag.replace("--", "--no-", 1))
         else:
             out += [flag, f"{value:g}" if isinstance(value, float | int) else str(value)]
     return out

@@ -12,12 +12,13 @@ import json
 from dataclasses import MISSING, dataclass, field, fields, replace
 from typing import Any
 
-GROUPS = ("Clean", "Colour", "Look", "Effects", "Advanced")
+GROUPS = ("Clean", "HDZero", "Colour", "Look", "Effects", "Advanced")
 SUPERVIEW = ("off", "stretch", "osd_out")
 
 # How the app shows each group (the panel is generated from this and the fields' metadata).
 GROUP_INFO: dict[str, dict[str, Any]] = {
     "Clean": {"title": "Clean"},
+    "HDZero": {"title": "HDZero"},
     "Colour": {"title": "Colour"},
     "Look": {"title": "Look"},
     "Effects": {"title": "Effects"},
@@ -138,6 +139,12 @@ class RemasterParams:
         "Colour noise clean-up", 100, 0, 100, "Clean",
         "Blotchy colour and colour flicker, averaged over neighbouring frames "
         "(brightness untouched)",
+    )  # fmt: skip
+    # ----- HDZero: digital recordings only -----
+    sparkle_repair: bool = _switch(
+        "Remove breakup sparkles", True, "HDZero",
+        "HDZero recordings only: the coloured blocks and bands of a weak link are rebuilt "
+        "from the frames around them; clean frames are left alone",
     )  # fmt: skip
     stabilisation: float = _slider(
         "Smoothness (stabilisation)", 0, 0, 100, "Effects",

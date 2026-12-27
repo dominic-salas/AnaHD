@@ -32,7 +32,7 @@ from anahd.pipeline import Measured
 
 NO_OSD = 0.002  # share of the picture: below this, no OSD was found
 HDZERO = "HDZero digital recording"
-HDZERO_NOTE = "HDZero digital recording: upscaled without analog cleaning"
+HDZERO_NOTE = "HDZero digital recording: breakup sparkles removed, then upscaled"
 
 
 @dataclass(frozen=True)
@@ -48,7 +48,7 @@ class Origin:
         return "no OSD" if self.digital else ""
 
 
-def _fps(info: VideoInfo) -> float:
+def frame_rate(info: VideoInfo) -> float:
     num, _, den = info.fps.partition("/")
     try:
         return float(num) / float(den or 1)
@@ -60,7 +60,7 @@ def is_hdzero(info: VideoInfo) -> bool:
     """HDZero goggles record 90 fps, or a 1920x1080 picture (HDZero firmware dvr.c).
     Analog DVRs record 720x480, 720x576 or 1280x720 at 50/60 fps, so neither rule fires
     for them; 720p at 60 fps is left to the picture (:func:`looks_digital`)."""
-    return 89.0 <= _fps(info) <= 91.0 or (info.width == 1920 and info.height == 1080)
+    return 89.0 <= frame_rate(info) <= 91.0 or (info.width == 1920 and info.height == 1080)
 
 
 def judge(info: VideoInfo, meas: Measured) -> Origin:
@@ -73,7 +73,7 @@ def judge(info: VideoInfo, meas: Measured) -> Origin:
 
 def maybe_hdzero_shape(info: VideoInfo) -> bool:
     """720p60, the one shape HDZero and an analog DVR share."""
-    return info.height == 720 and 59.0 <= _fps(info) <= 60.1
+    return info.height == 720 and 59.0 <= frame_rate(info) <= 60.1
 
 
 # --- the picture's detail ---

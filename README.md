@@ -2,12 +2,14 @@
 
 # AnaHD
 
-Turns analog FPV goggle DVR recordings into clean HD video, offline, on an NVIDIA GPU.
+Turns analog and HDZero FPV goggle DVR recordings into clean HD video, offline, on an NVIDIA GPU.
 
 Analog FPV video is soft, grainy and full of transmission damage: rolling scan-line bands,
 rainbow colour snow, dropped colour, sparkle. AnaHD repairs that damage from the
 neighbouring frames, cleans and upscales the picture with a small video network distilled
-from a large diffusion restorer, and keeps the OSD readable. Nothing is uploaded; it all
+from a large diffusion restorer, and keeps the OSD readable. For **HDZero** recordings,
+AnaHD switches to an HDZero mode that rebuilds digital breakup sparkles from surrounding
+frames and upscales the video without applying analog cleaning. Nothing is uploaded; it all
 runs on your PC.
 
 **[⬇ Download AnaHD for Windows](https://github.com/dominic-salas/AnaHD/releases/latest)**  ·  [Project page](https://dvsalas.com/anahd)
@@ -20,13 +22,14 @@ installed. A 3-minute flight takes about 10 minutes on an RTX 4070 Ti.
 One frame with a band of breakup: the recording on the left, AnaHD at its default settings on
 the right. In motion: [before/after video](https://dvsalas.com/assets/video/anahd-before-after.mp4).
 
-**Who it is for.** Pilots who fly analog without an action camera and want the recording
-they already have to look as good as it can. It does not turn analog into GoPro footage: if
-you need clean video from every flight, carry an action camera.
+**Who it is for.** Pilots who fly analog or HDZero without an action camera and want the
+recording they already have to look as good as it can. It does not turn goggle DVR into
+GoPro footage: if you need clean video from every flight, carry an action camera.
 
-> **Trained on one setup.** The default Learned cleaning was trained on a BetaFPV C03, one
-> VTX and one DVR. On other gear it may look better or worse, so compare it with **Classic**
-> on a short clip. [What that means for yours](#made-for-one-setup-what-that-means-for-yours)
+> **Other cameras and DVRs.** AnaHD started on BetaFPV C03 analog footage and now covers
+> multiple setups and HDZero recordings as well. Because every camera, VTX and DVR looks a
+> bit different, compare **Learned** with **Classic** on a short clip first.
+> [What that means for yours](#cameras-dvrs-and-hdzero-mode)
 
 ## Download
 
@@ -151,7 +154,7 @@ Every remaster setting has a flag (`--look-warmth 20`, `--look-motion-blur 39`,
 - **"Can't be read" on a clip.** The file is damaged, not fully copied, or was cut off when
   the DVR lost power. Copy it from the SD card again, then remove the clip and add it
   again.
-- **A clip is left out as digital.** See [below](#made-for-one-setup-what-that-means-for-yours):
+- **A clip is left out as digital.** See [below](#cameras-dvrs-and-hdzero-mode):
   select it and press **Include anyway**.
 - **It is slow, or stops for lack of memory.** Close games and other programs that use the
   graphics card. Classic cleaning and fewer effects are lighter.
@@ -171,24 +174,33 @@ without folders or the names of your recordings. Read it, add what happened, and
 yourself; nothing is posted until you do. Errors are also kept in
 `%LOCALAPPDATA%\AnaHD\anahd.log` on your PC.
 
-## Made for one setup: what that means for yours
+**Help test AnaHD.** Reports from other hardware and DVR setups are especially helpful right now:
+- **Other GTX 16-series cards** (GTX 1650, 1650 Super, 1660 Super, 1660 Ti): Learned
+  cleaning is confirmed on a GTX 1660, and more 16-series tests help verify speed and stability.
+- **Visor and Tinkerglass analog DVR recordings** (analog modules on DJI Goggles 3 and
+  similar setups), plus other analog DVRs and HDZero modes (such as 60 fps). If AnaHD takes an
+  analog recording for HDZero, press **Clean as analog**.
 
-AnaHD was built for my own flying. The recordings it was developed and tested on:
-- a BetaFPV C03 camera through an analog VTX, recorded by the goggles' DVR at 1280x720,
-  60 fps, H.265, with the 4:3 picture in a 956x720 area between black bars;
-- a Betaflight-style OSD burned into the picture;
-- indoor, outdoor, day and night flights, with plenty of breakup.
+If you try any of these, open a quick note through
+[Suggest an idea](https://github.com/dominic-salas/AnaHD/issues/new?template=feature_request.yml)
+or [Report a problem](https://github.com/dominic-salas/AnaHD/issues/new?template=bug_report.yml)
+with your card, DVR and how it looked or ran.
 
-**What depends on that footage**
-- **The Learned cleaning** (the default). Its network learned what *my* camera's picture
-  and *my* link's damage look like, and what the cleaned result should look like. Another
-  camera (different colour, sharpness, noise), another VTX or DVR (other damage, other
-  compression) is outside what it has seen: it will run, but it may over-smooth, invent
-  texture or shift colour. Compare it with **Classic** on a short clip (cut the rest) and
-  keep whichever you prefer.
-- **The tone and colour look.** Levels are measured per clip, but the curve and vibrance
-  were tuned on my footage.
-- **The breakup repair thresholds**, tuned on my link's damage.
+## Cameras, DVRs and HDZero mode
+
+AnaHD started on BetaFPV C03 analog recordings and is no longer limited to just C03 footage:
+it now includes a dedicated **HDZero mode** trained on real HDZero breakup recordings and
+handles several analog DVR formats, across indoor, outdoor, day and night flights.
+
+**What depends on your setup**
+- **The Learned cleaning** (the default for analog). Its network was trained on C03
+  recordings. Another camera (different colour, sharpness or noise), VTX or DVR (such as
+  Visor or Tinkerglass DVR recordings) can look different from those: it
+  will run, but it may over-smooth, invent texture or shift colour. Compare it with
+  **Classic** on a short clip (cut the rest) and keep whichever you prefer.
+- **The tone and colour look.** Levels are measured per clip, but the default curve and
+  vibrance were tuned on C03 footage. The colour sliders change the look from there.
+- **The breakup repair thresholds**, tuned on real analog and HDZero breakup recordings.
 
 **What does not**
 - **The Classic cleaning** (hand-made: motion-aligned fusion of neighbouring frames,
@@ -204,7 +216,15 @@ AnaHD was built for my own flying. The recordings it was developed and tested on
 
 **The digital check assumes a burned-in OSD.** If you fly analog with the OSD off, every
 clip will be flagged as digital: use **Include anyway**. If your digital system burns its
-OSD into the recording, those clips will not be flagged and will be cleaned like any other.
+OSD into the recording, those clips will not be flagged and will be cleaned like any other
+(HDZero recordings are the exception, see below).
+
+**HDZero recordings** are recognised by their frame rate, picture size or detail, and get a
+mode of their own: the "sparkles" (coloured blocks and bands) of a weak link are rebuilt from
+the frames around them, and the video is upscaled; nothing made for analog video is applied.
+**Remove breakup sparkles**, in the HDZero settings, switches the repair off. Where a whole
+stretch of frames was lost, what you see there is an estimate from the frames before and
+after it. Made on 720p, 90 fps goggle recordings; other HDZero modes are not tested.
 
 ## Known limitations
 

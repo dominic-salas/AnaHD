@@ -200,8 +200,12 @@ def main() -> int:
     cli_version = write_version(
         build / "cli_version.txt", CLI_NAME, f"{APP_NAME} command line", __version__
     )
-    parts = ROOT / "src" / "anahd" / "app"
-    data = tuple((parts / name, f"anahd/app/{name}") for name in ("fonts", "sample"))
+    package = ROOT / "src" / "anahd"
+    data = (
+        (package / "app" / "fonts", "anahd/app/fonts"),
+        (package / "app" / "sample", "anahd/app/sample"),
+        (package / "gpu" / "sparkle.pt", "anahd/gpu"),  # finds HDZero breakup
+    )
     app = pyinstaller(
         build, args.out, APP_NAME, "anahd.app", icon, app_version, windowed=True, data=data
     )
