@@ -8,8 +8,9 @@ import subprocess
 from pathlib import Path
 
 import numpy as np
+import pytest
 
-from anahd.media import Encoder, VideoInfo
+from anahd.media import Encoder, VideoInfo, _frame_rate
 
 W, H = 320, 240
 
@@ -52,3 +53,19 @@ def test_gpu_frames_are_written_without_a_colour_conversion(tmp_path: Path) -> N
     luma, chroma = slice(0, W * H), slice(W * H, len(frame))
     assert np.abs(got[luma] - sent[luma]).mean() <= 1.5
     assert np.abs(got[chroma] - sent[chroma]).mean() <= 1.5
+
+
+@pytest.mark.parametrize(
+    ("stated", "average", "fps"),
+    [
+        ("180/1", "90/1", "90/1"),  # HDZero goggles at 90 fps
+        ("180/1", "384330000/4270333", "90/1"),  # the same after a stream copy
+        ("60/1", "60/1", "60/1"),
+        ("60000/1001", "60000/1001", "60000/1001"),
+        ("60/1", "2397/40", "60/1"),  # a DVR that dropped a few frames
+        ("60/1", "0/0", "60/1"),
+        ("60/1", "", "60/1"),
+    ],
+)
+def test_the_rate_frames_come_at(stated: str, average: str, fps: str) -> None:
+    assert _frame_rate(stated, average) == fps

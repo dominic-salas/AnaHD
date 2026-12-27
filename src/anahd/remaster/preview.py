@@ -10,13 +10,16 @@ clean-up settings, the cleaned frames and their flows. So moving a Colour, Look 
 slider reruns only the remaster stage; a Clean slider reruns the clean-up of 5 frames;
 a new moment decodes 11 frames and cleans 5. Stabilisation measures the camera path over
 one second around the frame.
+
+An HDZero recording takes the digital path here as in the render: its breakup sparkles are
+rebuilt from ``SPARKLE_REACH`` more frames to each side, and nothing analog is done to it.
 """
 
 from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -25,6 +28,7 @@ import torch.nn.functional as F
 from numpy.typing import NDArray
 
 from anahd.media import VideoInfo, probe, read_frames, read_raw
+from anahd.origin import frame_rate, judge
 from anahd.picture import osd_alpha
 from anahd.pipeline import Measured, Options, _full_range, _windows, measure
 
@@ -34,6 +38,7 @@ from .params import RemasterParams
 from .stage import RADIUS, Frame, Remaster, SteadyWarp, superview_grid
 
 CLEAN_RADIUS = 3  # the restorer's neighbours (CleanConfig.radius)
+SPARKLE_REACH = 10  # frames each side the sparkle repair is shown on an HDZero recording
 STEADY_REACH = 0.5  # seconds each side measured for the preview's stabilisation
 
 RGB = NDArray[np.uint8]
@@ -46,6 +51,8 @@ class _Clip:
     cleaner: object  # anahd.gpu.pipeline.Cleaner (imported lazily: torch)
     fps: float
     detector: object  # the cleaner's breakup detector, switched off when static_repair = 0
+    digital: bool = False  # an HDZero recording
+    overlay: NDArray[np.bool_] | None = None  # its OSD, which only the sparkle repair needs
 
 
 @dataclass
@@ -60,7 +67,7 @@ class _Moment:
 class PreviewCache:
     """Pass the same one to every call for a clip; see the module notes for what is kept."""
 
-    clips: dict[tuple[Path, bool], _Clip] = field(default_factory=dict)
+    clips: dict[tuple[Path, bool, bool | None], _Clip] = field(default_factory=dict)
     moments: dict[tuple[object, ...], _Moment] = field(default_factory=dict)
     keep: int = 4  # moments kept (the latest ones)
     stop: Callable[[], bool] | None = None  # ends a measurement (pipeline.MeasureStopped)
@@ -78,12 +85,13 @@ class Preview:
 
 
 def _clean_key(p: RemasterParams) -> tuple[float, ...]:
-    return (p.cleanup_strength, p.scan_lines, p.noise, p.static_repair)
+    return (p.cleanup_strength, p.scan_lines, p.noise, p.static_repair, p.sparkle_repair)
 
 
-def _clip(cache: PreviewCache, path: Path, learned: bool) -> _Clip:
-    key = (path.resolve(), learned)
+def _clip(cache: PreviewCache, path: Path, learned: bool, as_digital: bool | None) -> _Clip:
+    key = (path.resolve(), learned, as_digital)
     if key not in cache.clips:
+        from anahd.gpu import digital
         from anahd.gpu.device import cuda_device
         from anahd.gpu.pipeline import Cleaner, GpuConfig
         from anahd.model import weights
@@ -93,21 +101,30 @@ def _clip(cache: PreviewCache, path: Path, learned: bool) -> _Clip:
         num, _, den = info.fps.partition("/")
         fps = int(num) / int(den or 1)
         gcfg = GpuConfig(repair=True, learned=weights.resolve(None) if learned else None)
+        hdzero = judge(info, meas).hdzero if as_digital is None else as_digital
+        clean, overlay = Options().clean, None
+        if hdzero:
+            overlay = digital.strokes(meas)
+            gcfg, meas = digital.config(gcfg), digital.without_overlay(meas)
+            clean = replace(clean, radius=0)
         cleaner = Cleaner(
             meas.crop, meas.osd, meas.curve, meas.size, info,
-            Options().clean, Options().look, gcfg, cuda_device(), regions=meas.osd_regions,
+            clean, Options().look, gcfg, cuda_device(), regions=meas.osd_regions,
         )  # fmt: skip
-        cache.clips[key] = _Clip(info, meas, cleaner, fps, cleaner.detector)
+        cache.clips[key] = _Clip(info, meas, cleaner, fps, cleaner.detector, hdzero, overlay)
     return cache.clips[key]
 
 
 def _moment(c: _Clip, path: Path, n: int, p: RemasterParams) -> _Moment:
     """Frames n-2..n+2 cleaned (decoding n-5..n+5 for their neighbours)."""
+    from anahd.gpu import digital
+
     cleaner = c.cleaner
     cleaner.params = p  # type: ignore[attr-defined]
     cleaner.cleanup = p.cleanup_strength / 100  # type: ignore[attr-defined]
     cleaner.detector = c.detector if p.static_repair > 0 else None  # type: ignore[attr-defined]
-    reach = RADIUS + CLEAN_RADIUS
+    radius = 0 if c.digital else CLEAN_RADIUS
+    reach = RADIUS + (SPARKLE_REACH if c.digital else CLEAN_RADIUS)
     first = max(0, n - reach)
     start = None if first == 0 else (first - 0.5) / c.fps
     duration = (n + reach - first + 1) / c.fps
@@ -116,10 +133,13 @@ def _moment(c: _Clip, path: Path, n: int, p: RemasterParams) -> _Moment:
         raise ValueError(f"{path}: no frame at {n / c.fps:.2f} s")
     n = min(n, first + len(raws) - 1)
     prepared = [cleaner.prepare(r) for r in raws]  # type: ignore[attr-defined]
+    if c.digital and p.sparkle_repair and c.overlay is not None:
+        repair = digital.sparkle_repair(cleaner, c.meas.crop, c.overlay, frame_rate(c.info))  # type: ignore[arg-type]
+        prepared = list(digital.repaired(iter(prepared), repair))
     w, h = c.meas.size
     want = range(max(first, n - RADIUS), min(first + len(raws), n + RADIUS + 1))
     frames = []
-    for i, (centre, nbs) in enumerate(_windows(iter(prepared), CLEAN_RADIUS)):
+    for i, (centre, nbs) in enumerate(_windows(iter(prepared), radius)):
         if first + i not in want:
             continue
         y, u, v = cleaner.clean_planes(centre, nbs)  # type: ignore[attr-defined]
@@ -173,19 +193,25 @@ def preview_frame(
     cache: PreviewCache | None = None,
     *,
     learned: bool = True,
+    digital: bool | None = None,
 ) -> Preview:
     """The frame at ``t`` seconds of ``clip`` remastered with ``params``, and the plain
-    recording in the same geometry (picture area, output size, SuperView)."""
+    recording in the same geometry (picture area, output size, SuperView). ``digital``:
+    an HDZero recording or not; None decides from the recording, as the render does."""
+    from anahd.gpu.digital import params_for
+
     p = params or RemasterParams()
     cache = cache or PreviewCache()
     ms: dict[str, float] = {}
     t0 = time.perf_counter()
     with torch.inference_mode():
-        c = _clip(cache, clip, learned)
+        c = _clip(cache, clip, learned, digital)
+        if c.digital:
+            p = params_for(p)
         t1 = time.perf_counter()
         ms["setup"] = 1000 * (t1 - t0)
         n = max(0, round(t * c.fps))
-        key = (clip.resolve(), learned, n, _clean_key(p))
+        key = (clip.resolve(), learned, c.digital, n, _clean_key(p))
         if key not in cache.moments:
             cache.moments[key] = _moment(c, clip, n, p)
             while len(cache.moments) > cache.keep:

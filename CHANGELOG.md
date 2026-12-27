@@ -4,6 +4,12 @@
 
 ## 0.2.3 (not released yet)
 
+- **HDZero has its own setting: "Remove breakup sparkles".** On by default for HDZero
+  recordings (`--no-look-sparkle-repair` turns it off). The coloured blocks and bands HDZero
+  shows on a weak link are found on its 8x8 block grid and rebuilt from the frames around
+  them; frames without any are handed on bit for bit.
+- **HDZero recordings at 90 fps play at the right speed.** These files state 180 fps, so they
+  were not recognised as HDZero and the output would have played twice as fast.
 - **AnaHD's logo and name everywhere.** The top bar shows the logo with the dot-matrix name,
   and the installer's pages carry them too. Task Manager and Windows' own prompts now say
   "AnaHD" (and "AnaHD command line") with a publisher and version instead of a file name. The

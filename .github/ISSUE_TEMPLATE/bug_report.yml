@@ -23,6 +23,7 @@ body:
     id: gear
     attributes:
       label: Camera, VTX and goggles or DVR that made the recording
+      description: Especially helpful if you are testing on a GTX 16-series card, HDZero, or a Visor / Tinkerglass DVR.
   - type: textarea
     id: pictures
     attributes:

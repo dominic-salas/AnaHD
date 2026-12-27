@@ -3,6 +3,7 @@ the look; and the route a recording takes to it. Needs a CUDA GPU."""
 
 from __future__ import annotations
 
+import gc
 import subprocess
 from pathlib import Path
 
@@ -48,8 +49,11 @@ def test_a_sharp_720p60_clip_takes_the_digital_path_by_itself(tmp_path: Path) ->
             overwrite=True,
         )
         made[name] = (_frames(out), result)
+        gc.collect()  # three renders in one process: give each the memory of one
+        torch.cuda.empty_cache()
     assert len(made["auto"][0]) == len(made["analog"][0]) == 60
     assert made["auto"][0] == made["digital"][0]
     assert made["auto"][0] != made["analog"][0]
-    assert made["digital"][1].notes == ""  # nothing was repaired
+    # The sparkle repair looked at every frame, and a clean clip gave it nothing to do.
+    assert made["digital"][1].notes.startswith("HDZero breakup: rebuilt 0 blocks in 0 of 60")
     assert made["digital"][1].size == made["analog"][1].size  # the same 1440-line output
