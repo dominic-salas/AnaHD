@@ -34,6 +34,8 @@ MATCH = 8.0  # luma levels at which a neighbour's colour weight halves
 FALLOFF = 0.1  # weight lost per frame of distance
 BLUR_TAPS = 8
 OSD_OUTLINE = 3  # source pixels: how far the OSD's black outline reaches past its strokes
+OUTLINE_DEPTH = 0.12  # how much darker (of full scale) than the strokes the outline is
+FILL_EDGE = 0.02  # of the picture, per edge: no fill colour from there (a black border)
 FILL_SIGMAS = (1.5, 4.0, 12.0)  # quarter-size px: what stands in behind the OSD
 # The C03's radial colour cast, measured on 8 dev clips (analog_look/shading.json,
 # 2026-10-21): fit within each row against r^2 and r^4, in 8-bit limited-range levels at
@@ -297,12 +299,12 @@ class Remaster:
 
         # 4. motion blur
         if p.motion_blur > 0 and (1 in f.flows or -1 in f.flows):
-            rgb = self._blur(rgb, f, self._with_outline(osd))
+            rgb = self._blur(rgb, f, self._with_outline(osd, f.y))
         t0 = self._tick("motion_blur", t0)
 
         # 5. stabilisation: the picture moves, the OSD stays
         if self.steady is not None:
-            rgb = self.steady.warp(rgb, self._with_outline(osd), f.index)
+            rgb = self.steady.warp(rgb, self._with_outline(osd, f.y), f.index)
         t0 = self._tick("stabilisation", t0)
 
         # 6. OSD redraw (experimental): the font drawn crisply where the old text was read
@@ -344,12 +346,16 @@ class Remaster:
         tint = torch.tensor([1.0, 0.35, 0.1], device=rgb.device).view(3, 1, 1)
         return 1 - (1 - rgb) * (1 - lk.bloom * s * glow) * (1 - lk.halation * s * hal * tint)
 
-    def _with_outline(self, osd: Tensor) -> Tensor:
-        """``osd`` grown over the black outline of the text and icons. The grade may change
-        the outline with the picture, but when the picture moves the outline must not."""
+    def _with_outline(self, osd: Tensor, y: Tensor) -> Tensor:
+        """``osd`` grown over the black outline of the text and icons: what is clearly darker
+        than the brightest spot (the strokes) near by. The grade may change the outline with
+        the picture, but when the picture moves the outline must not."""
         r = max(1, round(OSD_OUTLINE * self.osd_scale))
-        grown = F.max_pool2d(osd[None, None], 2 * r + 1, 1, r)[0, 0]
-        return ops.gaussian(grown, 0.8).clamp(0, 1)
+        near = F.max_pool2d(osd[None, None], 2 * r + 1, 1, r)[0, 0]
+        above = F.max_pool2d(y[None, None], 2 * r + 1, 1, r)[0, 0] - y
+        dark = ((above - OUTLINE_DEPTH) / OUTLINE_DEPTH).clamp(0, 1) * near
+        grown = F.max_pool2d(dark[None, None], 3, 1, 1)[0, 0]
+        return torch.maximum(osd, ops.gaussian(grown, 0.8)).clamp(0, 1)
 
     def _blur(self, rgb: Tensor, f: Frame, osd: Tensor) -> Tensor:
         shutter = self.p.motion_blur / 100
@@ -520,8 +526,12 @@ class RowWarp:
         the narrowest blur that reaches. Blurs are taken at a quarter of the size."""
         reach = F.max_pool2d(osd[None, None], 5, stride=1, padding=2)
         cover = (reach * 4).clamp(0, 1)
-        known = F.avg_pool2d(1 - cover, 4)
-        part = F.avg_pool2d(rgb[None] * (1 - cover), 4)
+        inside = torch.zeros_like(cover)
+        ey, ex = round(FILL_EDGE * self.h), round(FILL_EDGE * self.w)
+        inside[..., ey : self.h - ey, ex : self.w - ex] = 1
+        usable = (1 - cover) * inside
+        known = F.avg_pool2d(usable, 4)
+        part = F.avg_pool2d(rgb[None] * usable, 4)
         fill = torch.zeros_like(part)
         left = torch.ones_like(known)
         for sigma in FILL_SIGMAS:

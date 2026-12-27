@@ -202,7 +202,9 @@ def test_the_sides_may_move_differently_from_the_middle() -> None:
     assert np.allclose(fit, [[1.0, 2.0, 0.0], [0.5, -1.5, 3.0]], atol=0.05)
 
 
-def test_the_osds_black_outline_stays_black_when_the_picture_moves() -> None:
+@pytest.mark.parametrize(("sky", "line"), [(0.92, 200), (0.92, 52), (0.6, 200), (0.1, 200)])
+def test_the_osds_black_outline_stays_and_leaves_no_shadow(sky: float, line: int) -> None:
+    """On a bright, middle and dark picture, and near the recording's black top border."""
     torch = pytest.importorskip("torch")
     from anahd.picture import osd_alpha
     from anahd.remaster import NO_LOOK
@@ -210,11 +212,12 @@ def test_the_osds_black_outline_stays_black_when_the_picture_moves() -> None:
     from anahd.wobble import RowPlan
 
     strokes = np.zeros((H, W), np.uint8)
-    cv2.putText(strokes, "3.73", (150, 200), cv2.FONT_HERSHEY_SIMPLEX, 1.6, 1, 3)
+    cv2.putText(strokes, "3.73", (150, line), cv2.FONT_HERSHEY_SIMPLEX, 1.6, 1, 3)
     edge = (cv2.dilate(strokes, np.ones((5, 5), np.uint8)) > 0) & (strokes == 0)
-    sky = np.full((H, W), 0.8, np.float32)  # bright, where a pale outline shows
-    sky[edge], sky[strokes > 0] = 0.0, 1.0
-    rgb = torch.from_numpy(sky)[None].repeat(3, 1, 1)
+    shown = np.full((H, W), sky, np.float32)
+    shown[:5] = 0.0
+    shown[edge], shown[strokes > 0] = 0.0, 1.0
+    y = torch.from_numpy(shown)
     alpha = torch.from_numpy(osd_alpha(strokes > 0))
     stage = Remaster((W, H), alpha, NO_LOOK, torch.device("cpu"))
     move = np.zeros((1, KNOTS, 2, TERMS))
@@ -223,9 +226,11 @@ def test_the_osds_black_outline_stays_black_when_the_picture_moves() -> None:
         RowPlan(move, np.ones(1)), np.ones((H, W), np.float32), 1.0, (W, H), (W, H),
         torch.device("cpu"),
     )  # fmt: skip
-    out = warp.warp(rgb, stage._with_outline(alpha), 0)[0].numpy()
+    out = warp.warp(y[None].repeat(3, 1, 1), stage._with_outline(alpha, y), 0)[0].numpy()
     assert out[edge].mean() < 0.03  # still black
-    assert np.abs(out - 0.8)[~edge & (strokes == 0)].max() < 0.05  # and no second copy
+    rest = ~edge & (strokes == 0)
+    rest[:8] = False
+    assert np.abs(out - sky)[rest].max() < 0.05  # no second copy, no shadow
 
 
 @pytest.mark.parametrize("n", [0, 1, 13, 32, 45, 46, 200])
