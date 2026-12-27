@@ -19,4 +19,4 @@ body:
     id: gear
     attributes:
       label: Your camera, VTX, goggles or DVR, and graphics card
-      description: Optional, if it matters for this.
+      description: Optional, if it matters for this. Reports from other GTX 16-series cards or Visor / Tinkerglass DVRs are especially helpful.
