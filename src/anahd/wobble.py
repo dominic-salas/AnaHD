@@ -10,7 +10,9 @@ time is smoothed over a few frames and the row is moved onto the smooth path.
 
 Only fast shaking is taken out. What decides whether a frame is a trick is its motion with
 the shaking averaged away, so vibration does not switch the correction off, and a flip, a
-roll or a hard turn still fades it to zero. The picture is not zoomed: its border is held.
+roll or a hard turn still fades it to zero. Where few features agree with the fit (little
+scene between prop guards, torn rows, plain sky) the correction fades too: a wrong one would
+shake the picture. The picture is not zoomed: its border is held.
 """
 
 from __future__ import annotations
@@ -26,14 +28,18 @@ import numpy as np
 from numpy.typing import NDArray
 
 from anahd.media import Plane
-from anahd.steady import BoolMask, _ramp, _smooth, _window_min
+from anahd.steady import BoolMask, _ramp, _smooth, _window_min, static_mask
 
 F64 = NDArray[np.float64]
+Motion = tuple[F64, F64]  # one frame's RowSteps.move and .agree
 KNOTS = 40  # heights the motion is measured at; vibration bends a picture 2-3 times over
 TERMS = 3  # along a row, with s from -1 (left edge) to 1: constant, s, s*s - 1/3
 CONTRAST = 3.0  # how far local contrast may be raised before features are looked for
 FIXED_OUTLINE = 0.55  # share of samples' outlines that agree (scene 0.2-0.3, a duct 0.8+)
 FADE_SIGMA = 1.5  # frames: how softly the correction fades out and in around a trick
+PARTS_FROM = 0.6  # of the height: below this a fixed outline is a guard, solid to the bottom
+PARTS_GAP = 0.15  # of the width: an outline hidden this far by the OSD goes on behind it
+NEAR_FIXED = 8  # source pixels: features this close to the OSD or a fixed part stand still
 BORDER_MOST = 0.03  # of the height or width: a black border is no wider than this
 BORDER_BLACK = 64  # of 255: a border is no brighter
 BORDER_FLAT = 12  # of 255: nor does it vary more, along it or towards its edge
@@ -51,6 +57,14 @@ class WobbleConfig:
     hold: tuple[float, float, float] = (0.02, 0.1, 1.0)
     plenty: int = 700
     smooth_sigma: float = 2.0  # frames
+    # Agreement: the share of the features around a height that fit within ``agree_px`` (at
+    # the measuring size), less when there are fewer than ``agree_count``. No correction
+    # below ``doubt``, all of it above ``trust``.
+    agree_px: float = 1.0
+    agree_count: int = 30
+    doubt: float = 0.05
+    trust: float = 0.2
+    agree_sigma: float = 1.5  # frames
     max_shift: float = 0.02  # of the picture width, for any pixel
     max_turn: float = 0.45  # degrees the picture as a whole may be turned, whatever it does
     # Motion with the shaking averaged away. Full correction below calm, none above busy.
@@ -69,6 +83,7 @@ class RowSteps:
 
     move: F64  # (N, KNOTS, 2, TERMS)
     ok: BoolMask  # (N,) measured; the first frame has no predecessor
+    agree: F64 | None = None  # (N, KNOTS) 0..1, how well the features bear it out; None: fully
 
 
 @dataclass(frozen=True)
@@ -141,6 +156,26 @@ def fit_rows(at: F64, moved: F64, size: tuple[int, int], cfg: WobbleConfig) -> F
     return out
 
 
+def agreement(at: F64, moved: F64, fit: F64, size: tuple[int, int], cfg: WobbleConfig) -> F64:
+    """0..1 at each knot: how well the features around it bear out ``fit``."""
+    w, h = size
+    pos = np.clip(at[:, 1] / h * KNOTS - 0.5, 0, KNOTS - 1.001)
+    k = pos.astype(int)
+    frac = (pos - k)[:, None, None]
+    side = (at[:, 0] - w / 2) / (w / 2)
+    along = np.stack([np.ones_like(side), side, side * side - 1 / 3], axis=1)
+    told = ((fit[k] * (1 - frac) + fit[k + 1] * frac) * along[:, None]).sum(axis=2)
+    good = np.hypot(*(moved - told).T) < cfg.agree_px
+
+    def around(some: F64) -> F64:
+        count = np.histogram(some[:, 1], KNOTS, (0, h))[0].astype(np.float64)
+        return np.convolve(count, np.ones(5), "same")
+
+    agreeing = around(at[good])
+    share = agreeing / np.maximum(around(at), 1.0)
+    return np.asarray(np.minimum(agreeing / cfg.agree_count, 1.0) * share, dtype=np.float64)
+
+
 def measure(
     frames: Iterable[Plane], ignore: BoolMask, cfg: WobbleConfig | None = None, scale: float = 0.5
 ) -> RowSteps:
@@ -148,15 +183,19 @@ def measure(
     return _steps(list(follow(frames, ignore, cfg, scale)))
 
 
-def _steps(moves: list[F64 | None]) -> RowSteps:
-    none = np.zeros((KNOTS, 2, TERMS))
-    move = np.array([none if m is None else m for m in moves]).reshape(-1, KNOTS, 2, TERMS)
-    return RowSteps(move, np.array([m is not None for m in moves], dtype=bool))
+def _steps(moves: list[Motion | None]) -> RowSteps:
+    none = np.zeros((KNOTS, 2, TERMS)), np.zeros(KNOTS)
+    known = [none if m is None else m for m in moves]
+    return RowSteps(
+        np.array([move for move, _ in known]).reshape(-1, KNOTS, 2, TERMS),
+        np.array([m is not None for m in moves], dtype=bool),
+        np.array([agree for _, agree in known]).reshape(-1, KNOTS),
+    )
 
 
 def follow(
     frames: Iterable[Plane], ignore: BoolMask, cfg: WobbleConfig | None = None, scale: float = 0.5
-) -> Iterator[F64 | None]:
+) -> Iterator[Motion | None]:
     """Each frame's row motion since the one before (None: not measured), as the frames
     come in; pairs are measured side by side."""
     cfg = cfg or WobbleConfig()
@@ -172,18 +211,19 @@ def follow(
         out = cv2.createCLAHE(CONTRAST, (12, 9)).apply(out)
         return np.asarray(cv2.GaussianBlur(out, (0, 0), 0.8), dtype=np.uint8)
 
-    def pair(a: Future[Plane], b: Future[Plane]) -> F64 | None:
+    def pair(a: Future[Plane], b: Future[Plane]) -> Motion | None:
         found = _track(a.result(), b.result(), mask, cfg)
         if found is None:
             return None
-        return np.asarray(fit_rows(found[0], found[1], size, cfg) / scale, dtype=np.float64)
+        fit = fit_rows(*found, size, cfg)
+        return fit / scale, agreement(*found, fit, size, cfg)
 
     workers = max(2, min(8, (os.cpu_count() or 4) // 2))
     # Two pools: a pair waits for its frames, so it must not hold the threads they need.
     with ThreadPoolExecutor(2) as shrinkers, ThreadPoolExecutor(workers) as pool:
-        waiting: deque[Future[F64 | None]] = deque()
+        waiting: deque[Future[Motion | None]] = deque()
 
-        def landed(keep: int) -> Iterator[F64 | None]:
+        def landed(keep: int) -> Iterator[Motion | None]:
             while len(waiting) > keep:
                 yield waiting.popleft().result()
 
@@ -232,11 +272,22 @@ def plan(steps: RowSteps, width: int, cfg: WobbleConfig | None = None) -> RowPla
     turn = move[:, :, 1, 1].mean(axis=1)
     most = np.radians(cfg.max_turn) * width / 2
     move[:, :, 1, 1] += (np.clip(turn, -most, most) - turn)[:, None]
+    if steps.agree is not None:
+        move *= _borne_out(steps.agree, cfg)[:, :, None, None]
     return RowPlan(move, strength)
 
 
+def _borne_out(agree: F64, cfg: WobbleConfig) -> F64:
+    """0..1 per frame and knot: how much of the correction the features allow. It fades over
+    a few frames and heights, so holding back does not itself shake the picture."""
+    sure = np.clip((agree - cfg.doubt) / (cfg.trust - cfg.doubt), 0.0, 1.0)
+    sure[0] = 1.0  # the path's origin
+    least = cv2.erode(sure, np.ones((3, 3), np.uint8))
+    return _over_time(_over_time(np.asarray(least, dtype=np.float64).T, 1.0).T, cfg.agree_sigma)
+
+
 def plan_ahead(
-    moves: Iterable[F64 | None], width: int, cfg: WobbleConfig | None = None, block: int = 32
+    moves: Iterable[Motion | None], width: int, cfg: WobbleConfig | None = None, block: int = 32
 ) -> Iterator[RowPlan]:
     """:func:`plan` in blocks of frames while the motion is still being measured, so a clip
     can be cleaned meanwhile. A frame's correction depends only on the ``reach`` frames either
@@ -244,8 +295,9 @@ def plan_ahead(
     cfg = cfg or WobbleConfig()
     path = 2 * round(3 * cfg.smooth_sigma)
     fade = round(3 * cfg.average_sigma) + cfg.reach + round(3 * FADE_SIGMA)
-    reach = max(path, fade) + 1
-    held: list[F64 | None] = []  # from ``reach`` frames before the next one to plan
+    agree = 1 + round(3 * cfg.agree_sigma)
+    reach = max(path, fade, agree) + 1
+    held: list[Motion | None] = []  # from ``reach`` frames before the next one to plan
     before = 0  # how many of them are planned already
 
     def take(count: int) -> RowPlan:
@@ -270,15 +322,12 @@ def _over_time(x: F64, sigma: float) -> F64:
     return np.asarray(out.reshape(x.shape), dtype=np.float64)
 
 
-def loose_picture(samples: list[Plane], osd: BoolMask) -> NDArray[np.float32]:
-    """0..1: how far each pixel may follow its row's correction. 0 at the picture's border and
-    on a black border the recording has inside it, so no edge ever shows, and on parts of the
-    quad in view (prop guards, frame arms), which shake with the camera and so stand still in
-    the recording; 1 on the scene. In between the correction eases off, so nothing is drawn
-    twice.
+def fixed_parts(samples: list[Plane], osd: BoolMask) -> BoolMask:
+    """Parts of the quad in view (prop guards, frame arms), at a quarter of the size.
 
     A fixed part's outline points the same way in every sample whatever the light does; the
-    scene's outlines come and go."""
+    scene's outlines come and go. Low in the picture such an outline is the top of a guard:
+    everything below it belongs to the guard, also where the OSD covers the outline."""
     h, w = osd.shape
     small = (max(8, w // 4), max(8, h // 4))
     along = np.zeros((small[1], small[0], 2), np.float32)
@@ -291,15 +340,56 @@ def loose_picture(samples: list[Plane], osd: BoolMask) -> NDArray[np.float32]:
     text = cv2.resize(osd.astype(np.uint8), small, interpolation=cv2.INTER_NEAREST)
     same[cv2.dilate(text, np.ones((7, 7), np.uint8)) > 0] = 0.0  # the OSD is kept apart
     outline = (same > FIXED_OUTLINE).astype(np.uint8)
-    # The border is held below in any case; without it the parts stand on their own.
+    # The border is held in any case; without it the parts stand on their own.
     rim = max(2, round(small[1] / 60))
     inside = np.zeros_like(outline)
     inside[rim:-rim, rim:-rim] = outline[rim:-rim, rim:-rim]
     count, labels, stats, _ = cv2.connectedComponentsWithStats(inside)
-    keep = np.zeros(count, np.uint8)
+    keep = np.zeros(count, dtype=bool)
     keep[1:] = stats[1:, cv2.CC_STAT_AREA] > 0.0005 * small[0] * small[1]
-    grown = cv2.dilate(keep[labels], np.ones((5, 5), np.uint8)).astype(np.float32)
-    soft = cv2.GaussianBlur(grown, (0, 0), 0.012 * small[0])
+    parts = keep[labels]
+
+    low = parts.copy()
+    low[: round(PARTS_FROM * small[1])] = False
+    columns = np.flatnonzero(low.any(axis=0))
+    if len(columns):
+        across = np.arange(small[0])
+        top = np.interp(across, columns, low.argmax(axis=0)[columns])
+        after = np.searchsorted(columns, across)
+        left = np.where(after > 0, columns[np.maximum(after - 1, 0)], -1)
+        right = np.where(
+            after < len(columns), columns[np.minimum(after, len(columns) - 1)], small[0]
+        )
+        near = low.any(axis=0) | (right - left <= PARTS_GAP * small[0])
+        parts |= near[None, :] & (np.arange(small[1])[:, None] >= top[None, :])
+    return np.asarray(parts, dtype=bool)
+
+
+def not_scene(samples: list[Plane], osd: BoolMask) -> BoolMask:
+    """Where no feature may be followed: on and close to the OSD, the quad's own parts and the
+    picture's border, and wherever the recording hardly changes."""
+    h, w = osd.shape
+    parts = cv2.resize(
+        fixed_parts(samples, osd).astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST
+    )
+    reach = np.ones((2 * NEAR_FIXED + 1,) * 2, np.uint8)
+    out = cv2.dilate(parts | osd.astype(np.uint8), reach) > 0
+    out |= static_mask(samples)
+    top, bottom, left, right = black_border(samples, osd)
+    out[: top + 4] = out[h - bottom - 4 :] = True
+    out[:, : left + 4] = out[:, w - right - 4 :] = True
+    return np.asarray(out, dtype=bool)
+
+
+def loose_picture(samples: list[Plane], osd: BoolMask) -> NDArray[np.float32]:
+    """0..1: how far each pixel may follow its row's correction. 0 at the picture's border and
+    on a black border the recording has inside it, so no edge ever shows, and on the quad's
+    own parts, which shake with the camera and so stand still in the recording; 1 on the
+    scene. In between the correction eases off, so nothing is drawn twice."""
+    h, w = osd.shape
+    parts = fixed_parts(samples, osd).astype(np.uint8)
+    grown = cv2.dilate(parts, np.ones((5, 5), np.uint8)).astype(np.float32)
+    soft = cv2.GaussianBlur(grown, (0, 0), 0.012 * parts.shape[1])
     held = cv2.resize(soft, (w, h), interpolation=cv2.INTER_LINEAR)
     ease = BORDER_EASE * w
     top, bottom, left, right = black_border(samples, osd)

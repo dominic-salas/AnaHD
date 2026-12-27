@@ -146,7 +146,7 @@ def _plain(
 def _steady(c: _Clip, path: Path, m: _Moment, amount: float) -> RowWarp:
     """The wobble measured over a second around the frame, as warps for the five frames of
     the moment."""
-    from anahd import steady, wobble
+    from anahd import wobble
 
     reach = round(STEADY_REACH * c.fps)
     begin = max(0, m.first - reach)
@@ -154,7 +154,7 @@ def _steady(c: _Clip, path: Path, m: _Moment, amount: float) -> RowWarp:
     count = len(m.frames) + 2 * reach
     crop, samples = c.meas.crop, c.meas.samples
     frames = read_frames(path, c.info, crop, start=start, duration=count / c.fps)
-    ignore = c.meas.osd | steady.static_mask(samples)
+    ignore = wobble.not_scene(samples, c.meas.osd)
     steps = wobble.measure((_full_range(f, c.info).y for f in frames), ignore)
     off = m.first - begin
     return RowWarp.from_plan(

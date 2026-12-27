@@ -13,12 +13,17 @@ from anahd.wobble import (
     BORDER_STEP,
     KNOTS,
     TERMS,
+    RowPlan,
     RowSteps,
     WobbleConfig,
+    _steps,
+    agreement,
     black_border,
+    fit_rows,
     knot_heights,
     loose_picture,
     measure,
+    not_scene,
     plan,
     plan_ahead,
 )
@@ -123,6 +128,56 @@ def test_the_border_and_the_quads_own_parts_are_held() -> None:
     assert free[60:200, 60:-60].min() > 0.95  # the scene is free to move
 
 
+def test_a_guard_is_whole_also_behind_the_osd_and_never_followed() -> None:
+    samples, osd = [], np.zeros((H, W), bool)
+    osd[H - 62 : H - 48, 70:110] = True  # digits over the top of the guard
+    for i in range(30):
+        y = _scene(i)[:H, :W].copy()
+        cv2.ellipse(y, (90, H + 10), (130, 70), 0, 0, 360, 200 - 3 * i, -1)
+        y[osd] = 255
+        samples.append(y)
+    guard = np.zeros((H, W), np.uint8)
+    cv2.ellipse(guard, (90, H + 10), (120, 60), 0, 0, 360, 1, -1)
+    out = not_scene(samples, osd)
+    assert out[guard > 0].mean() > 0.97
+    assert out[60:180, 40:-40].mean() < 0.05  # the scene is followed
+    assert loose_picture(samples, osd)[H - 40, 90] < 0.2
+
+
+def test_where_the_scene_is_lost_near_a_guard_nothing_jumps() -> None:
+    """Fast forward tilt with next to no scene low down, where only fixed things are left to
+    follow: the correction must not add a jump there."""
+    rng = np.random.default_rng(5)
+    size, cfg = (W, H), WobbleConfig()
+    moves: list[tuple[np.ndarray, np.ndarray] | None] = [None]
+    for i in range(1, 60):
+        at = np.column_stack([rng.uniform(0, W, 500), rng.uniform(0, 0.75 * H, 500)])
+        moved = np.array([0.0, 8.0]) + rng.normal(0, 0.2, at.shape)
+        few = 4 if i % 7 else 40  # now and then features on the guard, which stands still
+        low = np.column_stack([rng.uniform(0, W, few), rng.uniform(0.85 * H, H, few)])
+        at, moved = np.vstack([at, low]), np.vstack([moved, np.zeros((few, 2))])
+        fit = fit_rows(at, moved, size, cfg)
+        moves.append((fit, agreement(at, moved, fit, size, cfg)))
+    p = plan(_steps(moves), W)
+    added = np.abs(np.diff(p.move[14:-14, ..., 0], axis=0)).max(axis=(0, 2))  # not the ends
+    assert added.max() < 0.5, added
+
+
+def test_the_picture_never_folds() -> None:
+    torch = pytest.importorskip("torch")
+    from anahd.remaster.stage import RowWarp
+
+    move = np.zeros((1, KNOTS, 2, TERMS))
+    move[0, ::2, 1, 0] = 20.0  # far steeper than rows may differ
+    warp = RowWarp.from_plan(
+        RowPlan(move, np.ones(1)), np.ones((H, W), np.float32), 1.0, (W, H), (W, H),
+        torch.device("cpu"),
+    )  # fmt: skip
+    ramp = torch.linspace(0, 1, H)[None, :, None].expand(3, H, W)
+    out = warp.warp(ramp, torch.zeros(H, W), 0)[0]
+    assert float(out.diff(dim=0)[30:-30].min()) > 0.0  # rows keep their order
+
+
 def test_a_black_border_is_found_and_held() -> None:
     samples = []
     for i in range(20):
@@ -198,8 +253,6 @@ def test_a_filmed_roll_and_flip_keep_their_angle() -> None:
 
 def test_a_frame_with_few_features_is_fitted_stiffly() -> None:
     """Breakup leaves few features: rows must not each follow a stray one."""
-    from anahd.wobble import fit_rows
-
     rng = np.random.default_rng(1)
     bends = {}
     for n in (1000, 150):
@@ -212,8 +265,6 @@ def test_a_frame_with_few_features_is_fitted_stiffly() -> None:
 
 
 def test_the_sides_may_move_differently_from_the_middle() -> None:
-    from anahd.wobble import fit_rows
-
     ys, xs = np.mgrid[5:H:12, 5:W:12]
     at = np.column_stack([xs.ravel(), ys.ravel()]).astype(np.float64)
     s = (at[:, 0] - W / 2) / (W / 2)
@@ -264,9 +315,13 @@ def test_planning_while_measuring_gives_the_whole_clips_plan(n: int) -> None:
     move = rng.normal(0, 2.0, (n, KNOTS, 2, TERMS))
     move[60:80, :, 1, 1] += np.radians(8.0) * W / 2
     move[120:140, :, 1, 1] += np.radians(2.4) * W / 2  # half faded
-    moves = [None if i in (0, 31, 100, 101) else m for i, m in enumerate(move)]
+    agree = np.clip(rng.normal(0.3, 0.3, (n, KNOTS)), 0.0, 1.0)
+    moves = [
+        None if i in (0, 31, 100, 101) else m for i, m in enumerate(zip(move, agree, strict=True))
+    ]
     ok = np.array([m is not None for m in moves], dtype=bool)
-    whole = plan(RowSteps(np.where(ok[:, None, None, None], move, 0.0), ok), W)
+    known = np.where(ok[:, None, None, None], move, 0.0)
+    whole = plan(RowSteps(known, ok, np.where(ok[:, None], agree, 0.0)), W)
     blocks = list(plan_ahead(iter(moves), W))
     assert sum(len(b.move) for b in blocks) == n
     if n:
@@ -277,11 +332,11 @@ def test_planning_while_measuring_gives_the_whole_clips_plan(n: int) -> None:
 def test_a_plan_is_ready_before_the_clip_is_read() -> None:
     read = 0
 
-    def moves() -> Iterator[np.ndarray]:
+    def moves() -> Iterator[tuple[np.ndarray, np.ndarray]]:
         nonlocal read
         for _ in range(1000):
             read += 1
-            yield np.zeros((KNOTS, 2, TERMS))
+            yield np.zeros((KNOTS, 2, TERMS)), np.ones(KNOTS)
 
     assert len(next(plan_ahead(moves(), W)).move) == 32
     assert read < 60
@@ -292,9 +347,9 @@ def test_a_failed_reading_is_reported_not_skipped() -> None:
     from anahd.gpu.pipeline import background
     from anahd.remaster.stage import RowWarp
 
-    def moves() -> Iterator[np.ndarray]:
+    def moves() -> Iterator[tuple[np.ndarray, np.ndarray]]:
         for _ in range(60):
-            yield np.zeros((KNOTS, 2, TERMS))
+            yield np.zeros((KNOTS, 2, TERMS)), np.ones(KNOTS)
         raise OSError("the recording could not be read")
 
     warp = RowWarp.from_plans(

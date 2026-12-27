@@ -425,6 +425,9 @@ def pack(rgb: Tensor) -> Tensor:
     return torch.cat((oy.flatten(), ou.flatten(), ov.flatten())).to(torch.uint8)
 
 
+STEEPEST = 0.9  # output pixels between neighbours, across or down
+
+
 class RowWarp:
     """Per-frame output -> output warps from an :class:`anahd.wobble.RowPlan`: each row
     moves by its own shift, slope and curve."""
@@ -510,8 +513,13 @@ class RowWarp:
         rows = F.interpolate(self.move[i][None], size=self.h, mode="linear", align_corners=False)
         x0, x1, x2, y0, y1, y2 = rows[0, :, :, None]
         curve = self.side * self.side - 1 / 3
-        x = self.xs - self.free * (x0 + self.side * x1 + curve * x2)
-        y = self.ys - self.free * (y0 + self.side * y1 + curve * y2)
+        right = self.free * (x0 + self.side * x1 + curve * x2)
+        down = self.free * (y0 + self.side * y1 + curve * y2)
+        # A step of 1 between neighbours would fold the picture over itself.
+        step = torch.maximum(right.diff(dim=1).abs().amax(), down.diff(dim=0).abs().amax())
+        keep = (STEEPEST / step.clamp(min=1e-6)).clamp(max=1.0)
+        x = self.xs - keep * right
+        y = self.ys - keep * down
         gx = x * (2.0 / (self.w - 1)) - 1.0
         gy = y * (2.0 / (self.h - 1)) - 1.0
         moved = F.grid_sample(

@@ -1319,12 +1319,12 @@ def steady_warp(
     recording is measured in a thread while it is cleaned, a little ahead.
     ``stabilisation`` (0..100) scales the corrections; tricks and fast moves get none at any
     setting (the plan fades them to zero)."""
-    from anahd import steady, wobble
+    from anahd import wobble
     from anahd.media import read_frames
     from anahd.pipeline import _full_range
 
     crop = meas.crop
-    ignore = meas.osd | steady.static_mask(meas.samples)
+    ignore = wobble.not_scene(meas.samples, meas.osd)
     frames = read_frames(src, info, crop, start=opts.start, duration=opts.duration)
     moves = wobble.follow((_full_range(f, info).y for f in frames), ignore)
     return RowWarp.from_plans(
