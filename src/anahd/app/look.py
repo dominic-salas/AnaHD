@@ -5,41 +5,46 @@ Red is the HD half: what AnaHD makes of a recording."""
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPaintEvent, QPen, QPixmap
-from PySide6.QtWidgets import QCheckBox, QStyle, QStyleOptionButton, QWidget
+from PySide6.QtGui import QColor, QIcon, QPainter, QPaintEvent, QPen, QPixmap
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QStyle, QStyleOptionButton, QWidget
 
 from anahd.app.theme import DARK
 
-SIZES = (16, 24, 32, 48, 64, 128, 256)
+# 20, 40: the small and taskbar icons at 125% scaling.
+SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
+TILE_CORNER = 0.14  # of the side
+
+
+def icon_bars(size: int) -> list[tuple[int, int, int, int, str]]:
+    """The icon's bars as (x, y, width, height, colour) on whole pixels, so they stay sharp
+    at the sizes the taskbar, Task Manager and the title bar use. Fewer lines when small."""
+    lines = 4 if size < 20 else 5 if size < 48 else 7
+    step = max(2, round(0.62 * size / (lines - 0.5)))
+    height = (step + 1) // 2
+    top = (size - (lines - 1) * step - height) // 2
+    middle, gap = round(0.5 * size), max(1, round(0.02 * size))
+    right = round(0.86 * size)
+    bars = []
+    for i in range(lines):
+        y = top + i * step
+        left = round((0.14 + (0.06, 0.0, 0.13, -0.03, 0.07, 0.11, -0.01)[i]) * size)
+        bars.append((left, y, middle - left, height, DARK.muted if i % 2 else DARK.heading))
+        bars.append((middle + gap, y, right - middle - gap, height, DARK.accent))
+    return bars
 
 
 def icon_pixmap(size: int) -> QPixmap:
-    """A tile: broken grey analog scan lines on the left turn into a clean picture, in red,
-    on the right."""
+    """The logo, a tile: broken grey analog scan lines on the left turn into a clean picture,
+    in red, on the right. ``scripts/logo.py`` saves it to docs/logo."""
     pixmap = QPixmap(size, size)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    s = float(size)
-    gradient = QLinearGradient(0, 0, s, s)
-    gradient.setColorAt(0.0, QColor(DARK.surface_2))
-    gradient.setColorAt(1.0, QColor(DARK.bg))
     painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(gradient)
-    tile = QRectF(0.04 * s, 0.04 * s, 0.92 * s, 0.92 * s)
-    painter.drawRoundedRect(tile, 0.1 * s, 0.1 * s)
-    # Scan lines, ragged on the left (analog), straight and even towards the right.
-    lines = 5 if size < 48 else 7
-    top, bottom = 0.22 * s, 0.78 * s
-    step = (bottom - top) / (lines - 1)
-    height = max(1.0, step * 0.42)
-    for i in range(lines):
-        y = top + i * step - height / 2
-        jag = (0.06, -0.04, 0.09, -0.07, 0.03, 0.08, -0.05)[i % 7] * s
-        painter.setBrush(QColor(DARK.muted if i % 2 else DARK.heading))
-        painter.drawRect(QRectF(0.16 * s + jag, y, 0.34 * s - jag, height))
-        painter.setBrush(QColor(DARK.accent))
-        painter.drawRect(QRectF(0.52 * s, y, 0.32 * s, height))
+    painter.setBrush(QColor(DARK.bg))
+    painter.drawRoundedRect(QRectF(0, 0, size, size), TILE_CORNER * size, TILE_CORNER * size)
+    for x, y, width, height, colour in icon_bars(size):
+        painter.fillRect(x, y, width, height, QColor(colour))
     painter.end()
     return pixmap
 
@@ -85,7 +90,7 @@ class DotTitle(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
-        radius = self._cell * 0.36
+        radius = self._cell * (0.36 if self._cell > 4 else 0.46)  # small: bolder, to read
         for index, letter in enumerate(self._text):
             rows = GLYPHS.get(letter)
             if rows is None:
@@ -97,6 +102,39 @@ class DotTitle(QWidget):
                         centre = QPointF((index * 6 + x + 0.5) * self._cell, (y + 0.5) * self._cell)
                         painter.drawEllipse(centre, radius, radius)
         painter.end()
+
+
+class LogoTile(QWidget):
+    """The logo, drawn for the screen's own pixels so it stays sharp at any scaling."""
+
+    def __init__(self, side: int) -> None:
+        super().__init__()
+        self.setFixedSize(side, side)
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        painter = QPainter(self)
+        painter.drawPixmap(self.rect(), icon_pixmap(round(self.width() * self.devicePixelRatioF())))
+        painter.end()
+
+
+class Brand(QWidget):
+    """The logo and the dot-matrix name, for the top bar."""
+
+    CELL = 3
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.name = DotTitle("anahd", cell=self.CELL, accent="hd")
+        row = QHBoxLayout(self)
+        # The name has no descenders: down by half their height, so it looks centred.
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(10)
+        row.addWidget(LogoTile(28))
+        name = QHBoxLayout()
+        name.setContentsMargins(0, 2 * self.CELL, 0, 0)
+        name.addWidget(self.name)
+        row.addLayout(name)
+        self.setAccessibleName("AnaHD")
 
 
 class CheckBox(QCheckBox):

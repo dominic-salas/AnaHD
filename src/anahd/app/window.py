@@ -54,7 +54,7 @@ from PySide6.QtWidgets import (
 )
 
 from anahd import __version__, bundle
-from anahd.app import theme, windowchrome
+from anahd.app import taskbar, theme, windowchrome
 from anahd.app.cliplist import (
     DETAILS,
     PATH,
@@ -71,7 +71,7 @@ from anahd.app.cutedit import CutEditor
 from anahd.app.eta import Eta
 from anahd.app.framepreview import FramePreviewer, Request, Shown
 from anahd.app.frames import FrameReader, Pair, Probed, Still
-from anahd.app.look import DotTitle, Spinner, StatusDot, app_icon
+from anahd.app.look import Brand, DotTitle, Spinner, StatusDot, app_icon
 from anahd.app.player import PlayThread, Screen
 from anahd.app.preview import Preview, Wipe
 from anahd.app.remaster_panel import RemasterPanel
@@ -300,6 +300,7 @@ class MainWindow(QMainWindow):
         self._player.frame.connect(self._played)
         self._player.ended.connect(self._play_ended)
 
+        self._taskbar = taskbar.Progress(self)
         self._build()
         self._build_tray()
         self._apply_theme(str(settings.value("theme", "dark")))
@@ -312,8 +313,7 @@ class MainWindow(QMainWindow):
     # ----- layout -----
 
     def _build(self) -> None:
-        logo = self._logo = QLabel("ana.hd")
-        logo.setProperty("role", "logo")
+        logo = self._logo = Brand()
         self._step_clips = QPushButton("1  Clips")
         self._step_results = QPushButton("2  Results")
         self._step_clips.clicked.connect(lambda: self._go(CLIPS_PAGE))
@@ -589,6 +589,7 @@ class MainWindow(QMainWindow):
         self._frame_wipe.fonts = self._fonts
         self._timeline.palette_ = palette
         self._title.set_colours(palette.heading, palette.accent)
+        self._logo.name.set_colours(palette.heading, palette.accent)
         self._dot.set_colours(palette.muted, palette.accent)
         self._spinner.set_colour(palette.accent)
         self._theme_button.setText("Light" if palette.name == "dark" else "Dark")
@@ -1284,6 +1285,7 @@ class MainWindow(QMainWindow):
         self._refresh()
         if not batch:
             return
+        QApplication.alert(self)  # flashes the taskbar button until the window is looked at
         failed = [c for c in batch if c.state == FAILED]
         minutes = (time.monotonic() - self._began) / 60
         # AnaHD never quits by itself. Closed to the tray, it waits there with the results
@@ -1471,6 +1473,7 @@ class MainWindow(QMainWindow):
             self._overall.setVisible(True)
             self._header_status.setText(text)
             self._tray.setToolTip(f"AnaHD: {text.lower()}")
+            self._taskbar.show(share)
         else:
             self._overall.setVisible(False)
             done = sum(c.state == DONE for c in self._clips.values())
@@ -1478,6 +1481,7 @@ class MainWindow(QMainWindow):
                 f"{done} of {len(self._clips)} cleaned" if self._clips else ""
             )
             self._tray.setToolTip("AnaHD")
+            self._taskbar.clear()
             self._live_row.setVisible(False)  # nothing is being cleaned
         self._update_heading()
         self._list.viewport().update()
@@ -1637,6 +1641,7 @@ class SideButtons(QObject):
 
 def run(argv: Sequence[str]) -> int:
     bundle.setup()
+    taskbar.set_identity()
     app = QApplication(list(argv))
     app.setApplicationName("AnaHD")
     app.setApplicationDisplayName("AnaHD")
