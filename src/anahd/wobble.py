@@ -39,6 +39,7 @@ FIXED_OUTLINE = 0.55  # share of samples' outlines that agree (scene 0.2-0.3, a 
 FIXED_HIGH = 0.65  # the same above PARTS_FROM: roofs seen the same way for long reach 0.6
 FADE_SIGMA = 1.5  # frames: how softly the correction fades out and in around a trick
 TEXT_LINE = 0.045  # of the height: a line of OSD text is no taller
+TEXT_PEAK = 0.64  # agreement at its clearest spot: names 0.66-0.89, flat patches of roof 0.62
 PARTS_FROM = 0.6  # of the height: below this a fixed outline is a guard, solid to the bottom
 PARTS_GAP = 0.15  # of the width: an outline hidden this far by the OSD goes on behind it
 NEAR_FIXED = 8  # source pixels: features this close to the OSD or a fixed part stand still
@@ -355,6 +356,9 @@ def fixed_parts(samples: list[Plane], osd: BoolMask) -> BoolMask:
             tall = stats[:, cv2.CC_STAT_HEIGHT]
             keep &= tall <= TEXT_LINE * small[1]
             keep &= stats[:, cv2.CC_STAT_WIDTH] >= 1.5 * tall
+            peak = np.zeros(len(stats))
+            np.maximum.at(peak, labels.ravel().astype(np.intp), same.ravel())
+            keep &= peak > TEXT_PEAK
         keep[0] = False
         parts |= keep[labels]
 

@@ -152,12 +152,15 @@ def test_a_roof_long_in_view_is_scene_but_a_faint_name_is_not() -> None:
     for i in range(100):
         y = _scene(i)[:H, :W].copy()
         if i % 50 < 29:  # in view for most of the clip, in the same place
-            cv2.rectangle(y, (60, 80), (150, 150), 40, -1)
-        if i % 50 < 31:  # breakup takes it away at times
+            cv2.rectangle(y, (200, 85), (290, 140), 40, -1)
+        if i % 50 < 30:
+            y[50:58, 60:130] = 230  # a patch as flat and wide as text
+        if i % 50 < 32:  # breakup takes it away at times
             y[50:58, 200:270] = 230
         samples.append(y)
     held = fixed_parts(samples, np.zeros((H, W), bool))
-    assert not held[17:40, 12:40].any()
+    assert not held[18:40, 45:78].any()
+    assert not held[11:16, 13:34].any()
     assert held[11:16, 48:69].any(axis=0).mean() > 0.5
 
 
