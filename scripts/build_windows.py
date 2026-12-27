@@ -200,9 +200,10 @@ def main() -> int:
     cli_version = write_version(
         build / "cli_version.txt", CLI_NAME, f"{APP_NAME} command line", __version__
     )
-    fonts = (ROOT / "src" / "anahd" / "app" / "fonts", "anahd/app/fonts")
+    parts = ROOT / "src" / "anahd" / "app"
+    data = tuple((parts / name, f"anahd/app/{name}") for name in ("fonts", "sample"))
     app = pyinstaller(
-        build, args.out, APP_NAME, "anahd.app", icon, app_version, windowed=True, data=(fonts,)
+        build, args.out, APP_NAME, "anahd.app", icon, app_version, windowed=True, data=data
     )
     # The command-line tool, in the same folder: its own small exe, the app's libraries.
     cli = pyinstaller(

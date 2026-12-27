@@ -5,8 +5,15 @@ Red is the HD half: what AnaHD makes of a recording."""
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QIcon, QPainter, QPaintEvent, QPen, QPixmap
-from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QStyle, QStyleOptionButton, QWidget
+from PySide6.QtGui import QColor, QIcon, QPainter, QPaintEvent, QPalette, QPen, QPixmap
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QHBoxLayout,
+    QStyle,
+    QStyleOptionButton,
+    QWidget,
+)
 
 from anahd.app.theme import DARK
 
@@ -153,6 +160,24 @@ class CheckBox(QCheckBox):
         painter.end()
 
 
+class Arrow(QWidget):
+    """The small triangle of a button that opens a menu. Drawn, because the font's own is a
+    few lopsided pixels at 100% scaling."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setFixedSize(9, 9)
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        role = QPalette.ColorRole.PlaceholderText if self.isEnabled() else QPalette.ColorRole.Mid
+        painter.setBrush(QApplication.palette().color(role))
+        painter.drawPolygon([QPointF(0.5, 2.5), QPointF(8.5, 2.5), QPointF(4.5, 7)])
+        painter.end()
+
+
 class StatusDot(QWidget):
     """A small dot: still and grey when idle, pulsing in the accent colour while busy."""
 
@@ -200,7 +225,7 @@ class Spinner(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setFixedSize(22, 22)
+        self.setFixedSize(16, 16)  # as high as the text beside it, so nothing below moves
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self._angle = 0
         self._colour = QColor(DARK.accent)
@@ -231,9 +256,9 @@ class Spinner(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setBrush(QColor(0, 0, 0, 140))
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.drawEllipse(QRectF(0, 0, 22, 22))
-        pen = QPen(self._colour, 2.5)
+        painter.drawEllipse(QRectF(0, 0, 16, 16))
+        pen = QPen(self._colour, 2)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         painter.setPen(pen)
-        painter.drawArc(QRectF(5, 5, 12, 12), -self._angle * 16, 270 * 16)
+        painter.drawArc(QRectF(3.5, 3.5, 9, 9), -self._angle * 16, 270 * 16)
         painter.end()

@@ -5,13 +5,15 @@ from __future__ import annotations
 
 import queue
 import subprocess
+import traceback
 from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QThread, Signal
 
+from anahd.app import problems
 from anahd.app.camerahint import hint_for
-from anahd.errors import AnaHDError
+from anahd.errors import AnaHDError, MediaError
 from anahd.media import NO_WINDOW, Crop, probe, require
 from anahd.origin import judge
 from anahd.picture import output_size
@@ -131,7 +133,18 @@ class FrameReader(QThread):
                 if kind == "check":
                     waiting["check"].insert(0, args)  # what the user looks at goes first
             except (AnaHDError, OSError) as exc:
-                self.failed.emit(args[0], str(exc))
+                self._report(kind, args[0], str(exc))
+            except Exception as exc:  # one odd file must not end the reading of the others
+                problems.remember(traceback.format_exc())
+                self._report(kind, args[0], f"{type(exc).__name__}: {exc}")
+
+    def _report(self, kind: str, path: object, why: str) -> None:
+        if kind == "probe":
+            self.failed.emit(path, why)
+        elif kind == "pair":
+            self.pair.emit(Pair(path, 0.0, None, None))  # type: ignore[arg-type]
+        else:  # the clip opens: the cleaning says what is wrong with it, if anything is
+            problems.remember(f"{kind} {path}: {why}")
 
     def _check(self, path: Path) -> None:
         info = probe(path)
@@ -142,6 +155,11 @@ class FrameReader(QThread):
 
     def _probe(self, path: Path) -> None:
         info = probe(path)
+        if info.duration <= 0:
+            raise MediaError(
+                f"{path.name} doesn't say how long it is, so it can't be shown or cut. It was "
+                "probably cut off when the DVR lost power."
+            )
         rate = info.fps.split("/")
         fps = int(rate[0]) / max(int(rate[1]) if len(rate) > 1 else 1, 1)
         minutes, secs = divmod(round(info.duration), 60)

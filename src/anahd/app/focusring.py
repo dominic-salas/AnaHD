@@ -1,7 +1,8 @@
 """A 2px outline around the control the keyboard is on, as dvsalas.com draws it.
 
 It shows only when the focus came from the keyboard (Tab, Shift+Tab, a shortcut), so a
-mouse click leaves no outline behind.
+mouse click leaves no outline behind. Nor does Qt handing the focus on when the button just
+clicked is switched off, which it reports as a Tab: the last key or click decides.
 """
 
 from __future__ import annotations
@@ -41,6 +42,7 @@ class _Watcher(QObject):
     def __init__(self, app: QApplication) -> None:
         super().__init__(app)
         self.colour = ""
+        self._clicked = False  # the mouse was used last, not the keyboard
         self._ring = FocusRing()
         app.installEventFilter(self)
 
@@ -54,8 +56,13 @@ class _Watcher(QObject):
         return self._ring
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        if isinstance(event, QFocusEvent) and isinstance(watched, QWidget):
-            if event.type() == QEvent.Type.FocusIn and event.reason() in KEYBOARD:
+        if event.type() == QEvent.Type.MouseButtonPress:
+            self._clicked = True
+        elif event.type() in (QEvent.Type.KeyPress, QEvent.Type.ShortcutOverride):
+            self._clicked = False
+        elif isinstance(event, QFocusEvent) and isinstance(watched, QWidget):
+            by_key = event.reason() in KEYBOARD and not self._clicked
+            if event.type() == QEvent.Type.FocusIn and by_key:
                 self.ring.setWidget(watched)
             elif self.ring.widget() is watched or event.type() == QEvent.Type.FocusIn:
                 self.ring.setWidget(None)  # type: ignore[arg-type]

@@ -140,6 +140,8 @@ def test_the_outline_shows_for_the_keyboard_only(qapp: QApplication) -> None:
     assert second.hasFocus() and watcher.ring.widget() is second and watcher.ring.isVisible()
     QTest.mouseClick(first, Qt.MouseButton.LeftButton)
     assert watcher.ring.widget() is None and not watcher.ring.isVisible()
+    first.setEnabled(False)  # Qt hands the focus on, as if Tab had been pressed
+    assert second.hasFocus() and watcher.ring.widget() is None
     holder.close()
 
 
@@ -151,6 +153,7 @@ def test_the_outline_survives_the_window_it_was_in(qapp: QApplication) -> None:
         holder = QWidget()
         button = QPushButton("One", holder)
         holder.show()
+        QTest.keyClick(button, Qt.Key.Key_Shift)  # the keyboard is in use
         button.setFocus(Qt.FocusReason.TabFocusReason)
         qapp.sendEvent(button, QFocusEvent(QEvent.Type.FocusIn, Qt.FocusReason.TabFocusReason))
         assert watcher.ring.widget() is button
