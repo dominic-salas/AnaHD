@@ -355,8 +355,8 @@ def _phase(profile: NDArray[np.float32], pitch: float, bins: int = 32) -> tuple[
     characters), and how clear that is (0..1)."""
     x = np.arange(len(profile))
     ph = ((x / pitch) % 1 * bins).astype(int)
-    hist = np.bincount(ph, weights=profile, minlength=bins)
-    hist = hist / np.maximum(np.bincount(ph, minlength=bins), 1)
+    total = np.bincount(ph, weights=profile, minlength=bins)
+    hist = total / np.maximum(np.bincount(ph, minlength=bins), 1)
     smooth = np.convolve(np.r_[hist[-2:], hist, hist[:2]], np.ones(5) / 5, "valid")
     k = int(np.argmin(smooth))
     contrast = float((smooth.max() - smooth.min()) / max(smooth.max(), 1e-9))

@@ -19,7 +19,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
-from typing import IO
+from typing import IO, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -383,7 +383,7 @@ class Encoder:
     def write_raw(self, data: bytes | memoryview | Plane) -> None:
         """One frame as a flat Y, U, V buffer."""
         try:
-            self._stdin().write(data)
+            self._stdin().write(cast("bytes", data))
         except OSError as exc:  # a closed pipe: BrokenPipeError, on Windows also EINVAL
             raise MediaError(f"ffmpeg stopped while encoding: {self._error()}") from exc
         self.frames += 1

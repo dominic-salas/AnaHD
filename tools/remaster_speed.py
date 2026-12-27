@@ -2,8 +2,9 @@
 
     uv run python tools/remaster_speed.py > speed.json
 
-Renders a 10 s synthetic 1280x720 DVR recording (tests/synthetic.py) with each effect on
-its own, all of them together, and the look off, for the Learned and Classic cleaning.
+Renders a 10 s synthetic 1280x720 DVR recording (tests/synthetic.py) with the look alone,
+each effect added to it, all of them together, and the look off, for the Learned and
+Classic cleaning.
 Per case: the steady speed (frames 120 on, from the progress reports) and the wall time;
 ``anahd.app.speed`` is built from these numbers.
 """
@@ -23,6 +24,7 @@ from anahd import cli
 from anahd.remaster import NO_LOOK, RemasterParams
 
 FRAMES = 600
+PLAIN = RemasterParams(stabilisation=0)  # the look without effects (Smoothness is on by default)
 EFFECTS = {
     "motion_blur": {"motion_blur": 39.0},
     "stabilisation": {"stabilisation": 50.0},
@@ -62,11 +64,11 @@ def main() -> None:
         for learned in engines:
             engine = "learned" if learned else "classic"
             cases = {
-                "default": RemasterParams(),
+                "plain": PLAIN,
                 "no_look": NO_LOOK,
-                **{name: RemasterParams.from_dict(ch) for name, ch in EFFECTS.items()},
-                "all_effects": RemasterParams.from_dict(
-                    {k: v for ch in EFFECTS.values() for k, v in ch.items()}
+                **{name: PLAIN.with_(**ch) for name, ch in EFFECTS.items()},
+                "all_effects": PLAIN.with_(
+                    **{k: v for ch in EFFECTS.values() for k, v in ch.items()}
                 ),
             }
             for name, params in cases.items():

@@ -13,6 +13,7 @@ SuperView -> packed BT.709 4:2:0. The OSD is never graded, blurred, steadied or 
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -21,9 +22,8 @@ import torch.nn.functional as F
 from torch import Tensor
 
 from anahd.gpu import ops
-from anahd.look import scale_matrix
 from anahd.picture import OSD_FEATHER, OSD_SHOWN_REACH, PictureConfig
-from anahd.steady import Plan, SteadyConfig, _zoom_for, matrix
+from anahd.wobble import RowPlan
 
 from .grade import LOOK, FilmLook, apply_lut, build_lut, to_rgb, to_ycc
 from .osd import Redraw
@@ -33,6 +33,9 @@ RADIUS = 2  # colour clean-up neighbours on each side
 MATCH = 8.0  # luma levels at which a neighbour's colour weight halves
 FALLOFF = 0.1  # weight lost per frame of distance
 BLUR_TAPS = 8
+OSD_OUTLINE = 3  # source pixels: how far the OSD's black outline reaches past its strokes
+OUTLINE_DEPTH = 0.12  # how much darker (of full scale) than the strokes the outline is
+FILL_SIGMAS = (1.5, 4.0, 12.0)  # quarter-size px: what stands in behind the OSD
 # The C03's radial colour cast, measured on 8 dev clips (analog_look/shading.json,
 # 2026-10-21): fit within each row against r^2 and r^4, in 8-bit limited-range levels at
 # the corner-normalised radius. 100 % removes this share of it.
@@ -79,7 +82,7 @@ class Remaster:
         osd: Tensor,
         params: RemasterParams,
         device: torch.device,
-        steady: SteadyWarp | None = None,
+        steady: RowWarp | None = None,
         look: FilmLook = LOOK,
         redraw: Redraw | None = None,
         timed: bool = False,
@@ -295,13 +298,12 @@ class Remaster:
 
         # 4. motion blur
         if p.motion_blur > 0 and (1 in f.flows or -1 in f.flows):
-            rgb = self._blur(rgb, f, osd)
+            rgb = self._blur(rgb, f, self._with_outline(osd, f.y))
         t0 = self._tick("motion_blur", t0)
 
         # 5. stabilisation: the picture moves, the OSD stays
         if self.steady is not None:
-            moved = self.steady.warp(rgb, f.index)
-            rgb = moved * (1 - osd) + rgb * osd
+            rgb = self.steady.warp(rgb, self._with_outline(osd, f.y), f.index)
         t0 = self._tick("stabilisation", t0)
 
         # 6. OSD redraw (experimental): the font drawn crisply where the old text was read
@@ -342,6 +344,17 @@ class Remaster:
         hal = F.interpolate(ops.gaussian(small[0:1], 2.5)[None], size=size, mode="bilinear")[0]
         tint = torch.tensor([1.0, 0.35, 0.1], device=rgb.device).view(3, 1, 1)
         return 1 - (1 - rgb) * (1 - lk.bloom * s * glow) * (1 - lk.halation * s * hal * tint)
+
+    def _with_outline(self, osd: Tensor, y: Tensor) -> Tensor:
+        """``osd`` grown over the black outline of the text and icons: what is clearly darker
+        than the brightest spot (the strokes) near by. The grade may change the outline with
+        the picture, but when the picture moves the outline must not."""
+        r = max(1, round(OSD_OUTLINE * self.osd_scale))
+        near = F.max_pool2d(osd[None, None], 2 * r + 1, 1, r)[0, 0]
+        above = F.max_pool2d(y[None, None], 2 * r + 1, 1, r)[0, 0] - y
+        dark = ((above - OUTLINE_DEPTH) / OUTLINE_DEPTH).clamp(0, 1) * near
+        grown = F.max_pool2d(dark[None, None], 3, 1, 1)[0, 0]
+        return torch.maximum(osd, ops.gaussian(grown, 0.8)).clamp(0, 1)
 
     def _blur(self, rgb: Tensor, f: Frame, osd: Tensor) -> Tensor:
         shutter = self.p.motion_blur / 100
@@ -412,54 +425,128 @@ def pack(rgb: Tensor) -> Tensor:
     return torch.cat((oy.flatten(), ou.flatten(), ov.flatten())).to(torch.uint8)
 
 
-class SteadyWarp:
-    """Per-frame output -> output warps from a steadying :class:`anahd.steady.Plan`."""
+STEEPEST = 0.9  # output pixels between neighbours, across or down
+
+
+class RowWarp:
+    """Per-frame output -> output warps from an :class:`anahd.wobble.RowPlan`: each row
+    moves by its own shift, slope and curve."""
 
     def __init__(
-        self, mats: Tensor, size: tuple[int, int], zoom: float = 1.0, strength: float = 0.0
+        self,
+        blocks: Iterator[tuple[Tensor, np.ndarray]],
+        free: Tensor,
+        size: tuple[int, int],
     ) -> None:
-        self.mats = mats  # (N, 2, 3): output pixel -> where to sample, in output pixels
+        """``blocks``: the frames' corrections in order, (n, 2 * TERMS, KNOTS) in output pixels,
+        with their strengths; the next block is taken when a frame needs it."""
         self.w, self.h = size
-        self.zoom, self.strength = zoom, strength  # for the result line
-        ys, xs = torch.meshgrid(
-            torch.arange(self.h, device=mats.device, dtype=torch.float32),
-            torch.arange(self.w, device=mats.device, dtype=torch.float32),
+        dev = free.device
+        self.blocks = blocks
+        self.move: list[Tensor] = []  # per frame, as far as they are known
+        self.strengths: list[float] = []
+        self.free = free  # (H, W) how far each pixel follows (wobble.loose_picture)
+        self.ys, self.xs = torch.meshgrid(
+            torch.arange(self.h, device=dev, dtype=torch.float32),
+            torch.arange(self.w, device=dev, dtype=torch.float32),
             indexing="ij",
         )
-        self.pos = torch.stack((xs, ys, torch.ones_like(xs)), -1)  # (H, W, 3)
+        self.side = (self.xs + 0.5) / (self.w / 2) - 1.0  # -1 left edge .. 1 right edge
 
     @classmethod
     def from_plan(
         cls,
-        plan: Plan,
+        plan: RowPlan,
+        free: np.ndarray,
         amount: float,
         src: tuple[int, int],
         size: tuple[int, int],
         device: torch.device,
-    ) -> SteadyWarp:
-        """``plan``'s corrections scaled by ``amount`` (0..1), as output -> output warps: a
-        steadied output pixel shows what the unsteadied frame has at P(M_i^-1(q)), with M_i
-        the plan's source -> output matrix and P the plain resize."""
-        cx, cy, ca = plan.cx * amount, plan.cy * amount, plan.ca * amount
-        w, h = src
-        zoom = _zoom_for(cx, cy, ca, w, h, SteadyConfig()) if amount > 0 else 1.0
-        scaled = Plan(cx, cy, ca, zoom, plan.strength * amount)
-        plain = np.vstack([scale_matrix(src, size), [0.0, 0.0, 1.0]])
-        mats = []
-        for i in range(len(cx)):
-            m = np.vstack([matrix(scaled, i, src, size), [0.0, 0.0, 1.0]])
-            mats.append((plain @ np.linalg.inv(m))[:2])
-        t = torch.tensor(np.array(mats), dtype=torch.float32, device=device)
-        strength = float(scaled.strength.mean()) if len(cx) else 0.0
-        return cls(t, size, zoom, strength)
+    ) -> RowWarp:
+        """``plan``'s corrections (source pixels) scaled by ``amount`` (0..1)."""
+        return cls.from_plans(iter([plan]), free, amount, src, size, device)
 
-    def warp(self, rgb: Tensor, i: int) -> Tensor:
-        if i >= len(self.mats):
+    @classmethod
+    def from_plans(
+        cls,
+        plans: Iterator[RowPlan],
+        free: np.ndarray,
+        amount: float,
+        src: tuple[int, int],
+        size: tuple[int, int],
+        device: torch.device,
+    ) -> RowWarp:
+        """The same from consecutive parts of a plan that is still being made."""
+        grow = np.array([[size[0] / src[0]], [size[1] / src[1]]])
+        loose = F.interpolate(
+            torch.from_numpy(free).to(device)[None, None], size=(size[1], size[0]), mode="bilinear"
+        )[0, 0]
+
+        def blocks() -> Iterator[tuple[Tensor, np.ndarray]]:
+            for p in plans:
+                move = torch.from_numpy((p.move * grow * amount).astype(np.float32)).to(device)
+                yield move.flatten(2).transpose(1, 2), p.strength * amount
+
+        return cls(blocks(), loose, size)
+
+    @property
+    def strength(self) -> float:
+        """Mean over the frames so far, for the result line."""
+        return float(np.mean(self.strengths)) if self.strengths else 0.0
+
+    def _known(self, i: int) -> bool:
+        """Whether there is a correction for frame ``i``, waiting for it if it is on its way."""
+        while i >= len(self.move):
+            block = next(self.blocks, None)
+            if block is None:
+                return False
+            self.move.extend(block[0].unbind(0))
+            self.strengths.extend(block[1].tolist())
+        return True
+
+    def warp(self, rgb: Tensor, osd: Tensor, i: int) -> Tensor:
+        """The picture moved, the OSD left where it is. The OSD is first painted out with
+        its surroundings, so no second copy of it moves with the picture."""
+        if not self._known(i):
             return rgb
-        src = self.pos @ self.mats[i].T  # (H, W, 2)
-        gx = src[..., 0] * (2.0 / (self.w - 1)) - 1.0
-        gy = src[..., 1] * (2.0 / (self.h - 1)) - 1.0
-        return F.grid_sample(
-            rgb[None], torch.stack((gx, gy), -1)[None], mode="bicubic",
+        # Knots sit at the centres of equal bands, which is what align_corners=False means.
+        rows = F.interpolate(self.move[i][None], size=self.h, mode="linear", align_corners=False)
+        x0, x1, x2, y0, y1, y2 = rows[0, :, :, None]
+        curve = self.side * self.side - 1 / 3
+        right = self.free * (x0 + self.side * x1 + curve * x2)
+        down = self.free * (y0 + self.side * y1 + curve * y2)
+        # A step of 1 between neighbours would fold the picture over itself.
+        step = torch.maximum(right.diff(dim=1).abs().amax(), down.diff(dim=0).abs().amax())
+        keep = (STEEPEST / step.clamp(min=1e-6)).clamp(max=1.0)
+        x = self.xs - keep * right
+        y = self.ys - keep * down
+        gx = x * (2.0 / (self.w - 1)) - 1.0
+        gy = y * (2.0 / (self.h - 1)) - 1.0
+        moved = F.grid_sample(
+            self._without(rgb, osd)[None], torch.stack((gx, gy), -1)[None], mode="bicubic",
             padding_mode="border", align_corners=True,
         )[0].clamp(0, 1)  # fmt: skip
+        return moved * (1 - osd) + rgb * osd
+
+    def _without(self, rgb: Tensor, osd: Tensor) -> Tensor:
+        """``rgb`` with the OSD filled from around it: the average of the known pixels, from
+        the narrowest blur that reaches. Blurs are taken at a quarter of the size."""
+        reach = F.max_pool2d(osd[None, None], 5, stride=1, padding=2)
+        # What never moves (the recording's black border, the quad's own parts) is neither
+        # painted over nor a source of colour.
+        loose = (self.free > 0).float()
+        cover = (reach * 4).clamp(0, 1) * loose
+        usable = (1 - cover) * loose
+        known = F.avg_pool2d(usable, 4)
+        part = F.avg_pool2d(rgb[None] * usable, 4)
+        fill = torch.zeros_like(part)
+        left = torch.ones_like(known)
+        for sigma in FILL_SIGMAS:
+            den = ops.gaussian(known[0], sigma)[None]
+            num = ops.gaussian(part[0], sigma)[None]
+            take = left * (den / 0.25).clamp(0, 1)  # enough known picture within reach
+            fill = fill + take * num / den.clamp_min(1e-4)
+            left = left - take
+        fill = fill / (1 - left).clamp_min(1e-4)
+        big = F.interpolate(fill, size=(self.h, self.w), mode="bilinear", align_corners=False)
+        return (rgb[None] * (1 - cover) + big * cover)[0]

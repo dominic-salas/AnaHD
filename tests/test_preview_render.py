@@ -76,7 +76,7 @@ def _preview(path: Path, seconds: float, params: RemasterParams) -> Shown:
 
 def _blocks(rgb: NDArray[np.uint8]) -> NDArray[np.float64]:
     h, w = rgb.shape[0] // 16 * 16, rgb.shape[1] // 16 * 16
-    return rgb[:h, :w].reshape(h // 16, 16, w // 16, 16, 3).mean(axis=(1, 3))
+    return np.asarray(rgb[:h, :w].reshape(h // 16, 16, w // 16, 16, 3).mean(axis=(1, 3)))
 
 
 def _luma(rgb: NDArray[np.uint8]) -> NDArray[np.float64]:

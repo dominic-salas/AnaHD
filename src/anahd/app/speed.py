@@ -4,9 +4,9 @@ Built from measurements (``tools/remaster_speed.py``, RTX 4070 Ti, a 10 s 1280x7
 recording, 2026-10-21, best of two runs for Learned): the time per frame of the cleaning
 with no look, plus what each remaster part adds, plus the fixed start-up and the
 stabilisation's pass over the recording, spread over a 3-minute flight. So the number is
-the speed of a whole 3-minute flight, the one the 10-minute rule is about.
+the speed of a whole 3-minute flight, the one the 13-minute rule is about.
 
-Measured steady speeds (fps), Learned / Classic: look off 23.6 / 24.8; defaults 20.9 /
+Measured steady speeds (fps), Learned / Classic: look off 23.6 / 24.8; the look alone 20.9 /
 21.7; + motion blur 19.7 / 20.6; + stabilisation 20.5 / 21.2; + SuperView 20.5 / 20.6;
 + sharpening 20.7 / 22.3; all four 18.9 / 20.2. The parts added up predict all four at
 18.7 / 19.9 fps.
@@ -16,8 +16,8 @@ from __future__ import annotations
 
 from anahd.remaster import RemasterParams
 
-RULE_FPS = 184 * 60 / 720  # a 3-minute flight in 12 minutes (15.3 fps), the 1440-line target
-RULE_MINUTES = 12
+RULE_MINUTES = 13  # Smoothness is on by default since 0.2.3; it was 12 without it
+RULE_FPS = 184 * 60 / (RULE_MINUTES * 60)  # a 3-minute flight in that time (14.2 fps)
 # The parts were measured at 1080 lines. At 1440 lines the default 4:3 clean measured
 # 17.9 to 18.9 fps over a 30 s clip (2026-11-16) against 20.9 here, so every estimate is
 # scaled by this until the parts are measured again at 1440.
@@ -27,7 +27,7 @@ FLIGHT_FRAMES = 180 * 60
 # ms per frame, from the measurements above
 BASE_MS = {True: 1000 / 23.6, False: 1000 / 24.8}  # cleaning only (Learned, Classic)
 LOOK_MS = {True: 1000 / 20.9 - 1000 / 23.6, False: 1000 / 21.7 - 1000 / 24.8}
-EFFECT_MS = {  # what each effect adds to the defaults
+EFFECT_MS = {  # what each effect adds to the look alone
     "motion_blur": {True: 1000 / 19.7 - 1000 / 20.9, False: 1000 / 20.6 - 1000 / 21.7},
     "stabilisation": {True: 1000 / 20.5 - 1000 / 20.9, False: 1000 / 21.2 - 1000 / 21.7},
     "superview": {True: 1000 / 20.5 - 1000 / 20.9, False: 1000 / 20.6 - 1000 / 21.7},
@@ -35,7 +35,9 @@ EFFECT_MS = {  # what each effect adds to the defaults
     "osd_redraw": {True: 3.2, False: 3.2},  # engine measurement
 }
 START_S = 9.0  # measuring the clip, loading models, the first frames
-STEADY_PASS_MS = 2.0  # stabilisation's pass over the recording, per frame of the clip
+# Stabilisation's pass over the recording, per frame of the clip: 13 ms on four cloud cores
+# (2026-12-26), not yet timed on the PC the other numbers come from, so a cautious figure.
+STEADY_PASS_MS = 13.0
 
 
 def _on(params: RemasterParams) -> dict[str, bool]:
@@ -100,7 +102,7 @@ def costs(params: RemasterParams, learned: bool) -> dict[str, float]:
 
 
 def estimate(params: RemasterParams, learned: bool, ratio: float = 1.0) -> tuple[float, str | None]:
-    """Frames per second over a 3-minute flight, and a warning below the 12-minute rule."""
+    """Frames per second over a 3-minute flight, and a warning below the 13-minute rule."""
     fps, seconds = _flight(params, learned, ratio)
     if fps >= RULE_FPS:
         return fps, None

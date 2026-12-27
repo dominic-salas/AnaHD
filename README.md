@@ -92,16 +92,17 @@ desktop shortcut.
 - **Colour**: the C03 lens colour fix, warmth, tint, saturation, contrast, black level and
   the purple-shadow fix.
 - **Look**: a film-style grade with vignette and glow, on by default, with its strength.
-- **Effects**, off unless you pick them: stabilisation (0 = off), sharpening, SuperView
-  (4:3 stretched to 16:9) and motion blur. Each shows what it costs in speed.
+- **Effects**: smoothness, on by default, which takes out wobble (jello) and small shakes
+  (0 = off, for a faster clean); and, off unless you pick them, sharpening, SuperView (4:3
+  stretched to 16:9) and motion blur. Each shows what it costs in speed.
 - **Advanced / Experimental**, folded: redraw the OSD crisply from your Betaflight font
   (.mcm), off by default. It can draw wrong characters; "Also redraw moving numbers" is
   off as well.
 
 While paused, the preview shows the playhead frame before and after with your settings;
 drag the line across it. It updates as you move the sliders. Under the settings is an
-estimated speed, highlighted when the chosen effects would take a 3-minute flight past ten
-minutes. **Reset to defaults** brings back the approved look; the settings are remembered
+estimated speed, highlighted when the chosen effects would take a 3-minute flight past
+thirteen minutes. **Reset to defaults** brings back the approved look; the settings are remembered
 between runs.
 
 Everything is decided before you press **Clean**, and the clean renders exactly what the
@@ -232,6 +233,9 @@ Measured on synthetic recordings with a known clean picture (see `tests/`):
 - **Very fast rolls** (a 720°/s flip): the motion is kept exactly (no smoothing or lag),
   but hard edges smear and fine texture flattens. It still measures closer to the true
   picture than a plain upscale (31.8 against 29.8 dB); at 180°/s it is clearly better.
+- **Smoothness** leaves wobble where there is little to follow: plain ground close by, open
+  sky, heavy breakup and the outer edge of the picture. A pilot name too faint for the OSD
+  protection can move slightly with the picture. It isn't used on HDZero recordings.
 - **Faint dark halos** along hard edges with the Learned cleaning.
 - Breakup lasting more than 3 frames is not rebuilt; whole frames rebuilt during fast moves
   can look painted.
@@ -263,6 +267,8 @@ on the GPU:
    neighbours, so readouts don't smear or ghost.
 5. **Remaster.** The colour fixes and the look, then the effects you chose
    (stabilisation, sharpening, SuperView, motion blur, the OSD redraw), then x264.
+   Stabilisation moves each row of the picture by itself: the camera reads a picture line
+   by line, so vibration bends it, and one shift per frame cannot straighten that.
 
 **Where the network's look comes from.** SeedVR2 7B (a diffusion video restorer,
 Apache-2.0) makes analog footage look much better but runs at about 0.3 fps and redraws
@@ -274,8 +280,8 @@ the raw teacher so fine detail is not averaged away.
 
 ## Speed
 
-On an RTX 4070 Ti, default settings (Learned cleaning and the look, no effects), a 30 s
-1280x720 recording (1,800 frames) is cleaned to 1440 lines in 95 s for a 4:3 picture
+On an RTX 4070 Ti, the Learned cleaning and the look, with every effect off (Smoothness
+at 0), a 30 s 1280x720 recording (1,800 frames) is cleaned to 1440 lines in 95 s for a 4:3 picture
 (1920x1440, **18.9 fps**, so about 9.5 minutes for a 3-minute flight) and in 147 s for a 16:9
 picture (2560x1440, **12.3 fps**, about 15 minutes for a 3-minute flight), including
 start-up, measuring and the x264 encode. Each effect adds to that; the settings panel shows

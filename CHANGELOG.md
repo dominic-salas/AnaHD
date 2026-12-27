@@ -42,6 +42,14 @@
   frame loses its colour entirely, thin bars near the edges no longer come back pale.
 - **The "finished" notice says seconds** for short clips; it said "cleaned in 0 min".
 - **Updating removes the old version's libraries.** Earlier installers left some behind.
+- **Smoothness takes out wobble (jello).** Vibration bends a picture that the camera reads
+  line by line, and the old setting moved whole frames, so it could not straighten that. It
+  also mistook the vibration for a trick and mostly switched itself off. Now each row is
+  moved onto its own smooth path. Rolls, flips and fast turns are still left alone, the
+  picture is no longer zoomed, and the OSD no longer shows a faint second copy. It is **on by
+  default** now; a 3-minute flight takes about SPEED_TBD longer to clean with it. The first
+  start after the update switches it on once if it was at 0. If you want it off, set it to 0
+  again: it then stays off. It isn't used on HDZero recordings.
 
 ## 0.2.2 (2026-12-25)
 

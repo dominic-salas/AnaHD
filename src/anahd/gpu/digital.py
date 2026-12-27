@@ -122,11 +122,13 @@ def without_overlay(meas: Measured) -> Measured:
 
 def params_for(params: RemasterParams) -> RemasterParams:
     """The remaster settings without what only analog video needs: no OSD redraw, and none of
-    the analog colour corrections (the C03 lens fix, colour noise, purple shadows)."""
+    the analog colour corrections (the C03 lens fix, colour noise, purple shadows). Smoothness
+    is on by default and has not been tried on digital recordings, so it is left out too."""
     return params.with_(
         osd_redraw=False,
         osd_redraw_live=False,
         lens_colour_fix=0,  # the C03's lens, not this camera's
         colour_cleanup=0,  # analog colour noise
         shadows=0,  # the analog purple cast
+        stabilisation=0,
     )

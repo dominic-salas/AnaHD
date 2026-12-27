@@ -282,8 +282,8 @@ def test_what_the_next_frame_shows_nearby_is_no_noise() -> None:
         sp.Blocks(W, H, 8.0, torch.ones(H, W)), sp.load_net(torch.device("cpu")), _flow({})
     )
     none = torch.zeros(repair.b.ny, 1, dtype=torch.bool)
-    for n, f in enumerate(given):
-        repair.held[n] = sp._Held(f, n, none)
+    for n, frame in enumerate(given):
+        repair.held[n] = sp._Held(frame, n, none)
     bad = torch.zeros(repair.b.ny, repair.b.nx, dtype=torch.bool)
     bad[10, 13] = bad[10, 25] = bad[0, 13] = True  # the pole, the noise, the pole at the top
     assert repair._elsewhere(repair.held[1], bad).nonzero().tolist() == [[0, 13], [10, 13]]

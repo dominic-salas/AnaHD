@@ -810,6 +810,45 @@ def test_settings_are_remembered_between_runs(qapp: QApplication, tmp_path: Path
         second._shutdown()
 
 
+@pytest.mark.parametrize("saved", [False, True])
+def test_an_old_smoothness_of_0_becomes_the_new_default_once(
+    qapp: QApplication, tmp_path: Path, saved: bool
+) -> None:
+    """Up to 0.2.2 it was off by default and was saved with any other change."""
+    path = str(tmp_path / "s.ini")
+
+    def run(change: RemasterParams | None = None) -> RemasterParams:
+        window = MainWindow(QSettings(path, QSettings.Format.IniFormat))
+        try:
+            loaded = window._panel.params()
+            if change is not None:
+                window._panel.set_params(change, announce=True)
+            return loaded
+        finally:
+            window._quitting = True
+            window._shutdown()
+
+    if not saved:  # a first install
+        assert run() == RemasterParams()
+        run(RemasterParams(stabilisation=0))
+        assert run() == RemasterParams(stabilisation=0)
+        return
+    old = QSettings(path, QSettings.Format.IniFormat)
+    old.setValue("remaster", RemasterParams(warmth=20, stabilisation=0).to_json())
+    old.sync()
+    assert run() == RemasterParams(warmth=20, stabilisation=100)
+    off = RemasterParams(warmth=20, stabilisation=0)
+    run(off)
+    assert run() == off  # turned off since then: it stays off, however often it starts
+    assert run() == off
+    for key in ("smoothness_on_by_default", "remaster"):  # an update over a broken saved value
+        old.remove(key)
+    old.setValue("remaster", "not json")
+    old.sync()
+    run(off)
+    assert run() == off
+
+
 def test_slider_changes_ask_for_a_new_preview_of_the_playhead_frame(
     window: MainWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -848,12 +887,15 @@ def test_spinner_shows_while_a_preview_renders(window: MainWindow) -> None:
 def test_speed_and_warning_follow_the_settings(window: MainWindow) -> None:
     panel = window._panel
     panel.set_params(RemasterParams(), announce=True)
+    assert "about 14 fps" in panel.speed.text() and "Below" not in panel.speed.text()
+    panel.set_params(RemasterParams(stabilisation=0), announce=True)
     assert "about 18 fps" in panel.speed.text() and "Below" not in panel.speed.text()
     panel.set_params(
         RemasterParams(motion_blur=39, stabilisation=50, superview="stretch", sharpen=50),
         announce=True,
     )
-    assert "about 16 fps" in panel.speed.text()  # slower, still inside the 12-minute rule
+    text = panel.speed.text()  # with smoothness on top of the rest: past the 13-minute rule
+    assert "about 13 fps" in text and "Below 14 fps" in text
 
 
 def test_each_effect_shows_its_speed_cost(window: MainWindow) -> None:
@@ -1182,7 +1224,7 @@ def test_a_cleaned_clip_shows_its_last_live_picture_others_keep_theirs(
 def test_the_speed_estimate_learns_this_pc_from_long_completed_runs(
     window: MainWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from anahd.app.speed import START_S, estimate, frame_ms
+    from anahd.app.speed import START_S, STEADY_PASS_MS, estimate, frame_ms
 
     monkeypatch.setattr(window._runner, "start", lambda src, *a: None)
     monkeypatch.setattr(window._previewer, "request", lambda req: None)
@@ -1191,12 +1233,13 @@ def test_the_speed_estimate_learns_this_pc_from_long_completed_runs(
     window._start_all()
     params, learned = clips[0].params, clips[0].learned
     assert params is not None
+    pass_ms = STEADY_PASS_MS if params.stabilisation > 0 else 0.0
     base = estimate(params, learned)[0]
     assert "RTX 4070 Ti" in window._panel.speed.text()
 
     def run(clip: Clip, frames: int, speed: float, gpu: str = "RTX 3060") -> None:
         """A completed run at ``speed`` times the estimate's steady speed."""
-        seconds = START_S + frames * frame_ms(params, learned) / 1000 / speed
+        seconds = START_S + frames * (frame_ms(params, learned) + pass_ms) / 1000 / speed
         window._finished(clip.path, (frames, seconds, (0, 0, 960, 720), "", gpu))
 
     run(clips[0], 599, 0.5)  # too short to tell

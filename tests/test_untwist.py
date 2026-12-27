@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import math
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -36,7 +37,7 @@ def _picture() -> tuple[Tensor, Tensor]:
 
 
 def _weight() -> Tensor:
-    w = torch.ones(H, W)
+    w: Tensor = torch.ones(H, W)
     w[:, POLE] = 0.0
     return w
 
@@ -104,7 +105,7 @@ def test_lost_colour_comes_from_the_neighbour_showing_the_same_thing() -> None:
         torch.zeros(3, 2, h, w), ys, us, vs, torch.ones(3, h, w), [-1, 1, 2],
         torch.ones(3, 1, 1), ys, us, vs,
     )  # fmt: skip
-    me = SimpleNamespace(
+    me: Any = SimpleNamespace(
         cfg=SimpleNamespace(match_sigma=7.0),
         keep_half=torch.ones(h // 2, w // 2),
         _distinct=lambda _a: torch.ones(3),

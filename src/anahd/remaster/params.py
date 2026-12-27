@@ -147,8 +147,9 @@ class RemasterParams:
         "from the frames around them; clean frames are left alone",
     )  # fmt: skip
     stabilisation: float = _slider(
-        "Smoothness (stabilisation)", 0, 0, 100, "Effects",
-        "Takes out small shakes; flips, rolls and fast turns are never slowed down",
+        "Smoothness (stabilisation)", 100, 0, 100, "Effects",
+        "Takes out wobble (jello) and small shakes; flips, rolls and fast turns are kept. "
+        "0 cleans faster. Not used on HDZero recordings",
     )  # fmt: skip
     sharpen: float = _slider(
         "Sharpening", 0, 0, 100, "Effects", "Extra edge crispness on top of the clean-up",
@@ -279,7 +280,7 @@ class RemasterParams:
         )
 
 
-NO_LOOK = RemasterParams(colour_cleanup=0, lens_colour_fix=0, look_strength=0)
+NO_LOOK = RemasterParams(colour_cleanup=0, lens_colour_fix=0, look_strength=0, stabilisation=0)
 """The cleaning alone, as before the C03 look (``--no-look``)."""
 
 

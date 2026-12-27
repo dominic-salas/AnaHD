@@ -110,6 +110,7 @@ from anahd.remaster import RemasterParams
 VIDEO = {".mp4", ".ts", ".mov", ".avi", ".mkv", ".m2ts", ".mts"}
 VIDEO_NAMES = ".mp4 .ts .mov .avi .mkv .m2ts .mts"  # in the order people meet them
 SD_CARD_DEPTH = 2  # DCIM\\100MEDIA: how far below a dropped folder recordings are looked for
+SMOOTHNESS_ON = "smoothness_on_by_default"  # settings key: the old saved 0 was looked at
 SAMPLE = Path(__file__).parent / "sample"  # one frame of a real flight, before and after
 INTRO_WIDTH = 488  # px: the same short lines in a window of any width
 SAMPLE_PART = QRect(8, 12, 944, 708)  # of 960x720: without the recording's own dark edge
@@ -1050,10 +1051,18 @@ class MainWindow(QMainWindow):
     # ----- the one-frame preview -----
 
     def _saved_params(self) -> RemasterParams:
+        looked_at = self._settings.value(SMOOTHNESS_ON, False, type=bool)
+        self._settings.setValue(SMOOTHNESS_ON, True)
         try:
-            return RemasterParams.from_json(str(self._settings.value("remaster", "{}")))
+            params = RemasterParams.from_json(str(self._settings.value("remaster", "{}")))
         except (ValueError, TypeError):
             return RemasterParams()  # a broken saved value: the defaults
+        # Before 0.2.3 Smoothness was off by default, and any change saved every setting: a 0
+        # from then was most likely never chosen. Once, it becomes the new default.
+        if not looked_at and params.stabilisation == 0:
+            params = params.with_(stabilisation=RemasterParams().stabilisation)
+            self._settings.setValue("remaster", params.to_json())
+        return params
 
     def _params_changed(self, params: RemasterParams) -> None:
         self._settings.setValue("remaster", params.to_json())
@@ -1077,8 +1086,9 @@ class MainWindow(QMainWindow):
 
     def _learn_speed(self, clip: Clip, gpu: str, frames: int, seconds: float) -> None:
         """After a completed run: the estimate learns this machine's speed (per GPU, app
-        version and engine; a stopped, failed or short run teaches nothing)."""
-        if not gpu or clip.params is None:
+        version and engine; a stopped, failed or short run teaches nothing, and neither does
+        HDZero, which is cleaned another way)."""
+        if not gpu or clip.params is None or self._hdzero(clip):
             return
         self._settings.setValue("gpu", gpu)
         key = self._speed_key(gpu, clip.learned)

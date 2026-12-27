@@ -26,7 +26,7 @@ APPROVED = {  # the look approved 2026-10-21, on by default
     "noise": 100,
     "static_repair": 100,
     "colour_cleanup": 100,
-    "stabilisation": 0,
+    "stabilisation": 100,  # wobble taken out, on by default since 0.2.3
     "sharpen": 0,
     "lens_colour_fix": 100,
     "warmth": 0,
@@ -49,7 +49,7 @@ APPROVED = {  # the look approved 2026-10-21, on by default
 }
 
 
-def test_defaults_are_the_approved_look_with_effects_off() -> None:
+def test_defaults_are_the_approved_look_with_only_smoothness_on() -> None:
     assert RemasterParams().to_dict() == APPROVED
 
 
