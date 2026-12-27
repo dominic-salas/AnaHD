@@ -13,6 +13,7 @@ SuperView -> packed BT.709 4:2:0. The OSD is never graded, blurred, steadied or 
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -423,12 +424,20 @@ class RowWarp:
     """Per-frame output -> output warps from an :class:`anahd.wobble.RowPlan`: each row
     moves by its own shift, slope and curve."""
 
-    def __init__(self, move: Tensor, free: Tensor, size: tuple[int, int], strength: float) -> None:
+    def __init__(
+        self,
+        blocks: Iterator[tuple[Tensor, np.ndarray]],
+        free: Tensor,
+        size: tuple[int, int],
+    ) -> None:
+        """``blocks``: the frames' corrections in order, (n, 2 * TERMS, KNOTS) in output pixels,
+        with their strengths; the next block is taken when a frame needs it."""
         self.w, self.h = size
-        dev = move.device
-        self.move = move  # (N, 2 * TERMS, KNOTS) output pixels
+        dev = free.device
+        self.blocks = blocks
+        self.move: list[Tensor] = []  # per frame, as far as they are known
+        self.strengths: list[float] = []
         self.free = free  # (H, W) how far each pixel follows (wobble.loose_picture)
-        self.strength = strength  # for the result line
         self.ys, self.xs = torch.meshgrid(
             torch.arange(self.h, device=dev, dtype=torch.float32),
             torch.arange(self.w, device=dev, dtype=torch.float32),
@@ -447,18 +456,50 @@ class RowWarp:
         device: torch.device,
     ) -> RowWarp:
         """``plan``'s corrections (source pixels) scaled by ``amount`` (0..1)."""
+        return cls.from_plans(iter([plan]), free, amount, src, size, device)
+
+    @classmethod
+    def from_plans(
+        cls,
+        plans: Iterator[RowPlan],
+        free: np.ndarray,
+        amount: float,
+        src: tuple[int, int],
+        size: tuple[int, int],
+        device: torch.device,
+    ) -> RowWarp:
+        """The same from consecutive parts of a plan that is still being made."""
         grow = np.array([[size[0] / src[0]], [size[1] / src[1]]])
-        move = torch.from_numpy((plan.move * grow * amount).astype(np.float32)).to(device)
         loose = F.interpolate(
             torch.from_numpy(free).to(device)[None, None], size=(size[1], size[0]), mode="bilinear"
         )[0, 0]
-        strength = float(plan.strength.mean()) * amount if len(plan.strength) else 0.0
-        return cls(move.flatten(2).transpose(1, 2), loose, size, strength)
+
+        def blocks() -> Iterator[tuple[Tensor, np.ndarray]]:
+            for p in plans:
+                move = torch.from_numpy((p.move * grow * amount).astype(np.float32)).to(device)
+                yield move.flatten(2).transpose(1, 2), p.strength * amount
+
+        return cls(blocks(), loose, size)
+
+    @property
+    def strength(self) -> float:
+        """Mean over the frames so far, for the result line."""
+        return float(np.mean(self.strengths)) if self.strengths else 0.0
+
+    def _known(self, i: int) -> bool:
+        """Whether there is a correction for frame ``i``, waiting for it if it is on its way."""
+        while i >= len(self.move):
+            block = next(self.blocks, None)
+            if block is None:
+                return False
+            self.move.extend(block[0].unbind(0))
+            self.strengths.extend(block[1].tolist())
+        return True
 
     def warp(self, rgb: Tensor, osd: Tensor, i: int) -> Tensor:
         """The picture moved, the OSD left where it is. The OSD is first painted out with
         its surroundings, so no second copy of it moves with the picture."""
-        if i >= len(self.move):
+        if not self._known(i):
             return rgb
         # Knots sit at the centres of equal bands, which is what align_corners=False means.
         rows = F.interpolate(self.move[i][None], size=self.h, mode="linear", align_corners=False)

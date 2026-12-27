@@ -33,6 +33,7 @@ KNOTS = 40  # heights the motion is measured at; vibration bends a picture 2-3 t
 TERMS = 3  # along a row, with s from -1 (left edge) to 1: constant, s, s*s - 1/3
 CONTRAST = 3.0  # how far local contrast may be raised before features are looked for
 FIXED_OUTLINE = 0.55  # share of samples' outlines that agree (scene 0.2-0.3, a duct 0.8+)
+FADE_SIGMA = 1.5  # frames: how softly the correction fades out and in around a trick
 BORDER_EASE = 0.05  # of the width: from no correction at the border to all of it
 
 
@@ -139,7 +140,21 @@ def fit_rows(at: F64, moved: F64, size: tuple[int, int], cfg: WobbleConfig) -> F
 def measure(
     frames: Iterable[Plane], ignore: BoolMask, cfg: WobbleConfig | None = None, scale: float = 0.5
 ) -> RowSteps:
-    """Row motion between consecutive frames; pairs are measured side by side."""
+    """Row motion between consecutive frames."""
+    return _steps(list(follow(frames, ignore, cfg, scale)))
+
+
+def _steps(moves: list[F64 | None]) -> RowSteps:
+    none = np.zeros((KNOTS, 2, TERMS))
+    move = np.array([none if m is None else m for m in moves]).reshape(-1, KNOTS, 2, TERMS)
+    return RowSteps(move, np.array([m is not None for m in moves], dtype=bool))
+
+
+def follow(
+    frames: Iterable[Plane], ignore: BoolMask, cfg: WobbleConfig | None = None, scale: float = 0.5
+) -> Iterator[F64 | None]:
+    """Each frame's row motion since the one before (None: not measured), as the frames
+    come in; pairs are measured side by side."""
     cfg = cfg or WobbleConfig()
     h, w = ignore.shape
     size = (round(w * scale), round(h * scale))
@@ -159,7 +174,6 @@ def measure(
             return None
         return np.asarray(fit_rows(found[0], found[1], size, cfg) / scale, dtype=np.float64)
 
-    moves: list[F64 | None] = []
     workers = max(2, min(8, (os.cpu_count() or 4) // 2))
     # Two pools: a pair waits for its frames, so it must not hold the threads they need.
     with ThreadPoolExecutor(2) as shrinkers, ThreadPoolExecutor(workers) as pool:
@@ -173,15 +187,12 @@ def measure(
         for y in frames:
             cur = shrinkers.submit(shrink, y)
             if prev is None:
-                moves.append(None)
+                yield None
             else:
                 waiting.append(pool.submit(pair, prev, cur))
-                moves.extend(landed(3 * workers))
+                yield from landed(3 * workers)
             prev = cur
-        moves.extend(landed(0))
-    none = np.zeros((KNOTS, 2, TERMS))
-    move = np.array([none if m is None else m for m in moves]).reshape(-1, KNOTS, 2, TERMS)
-    return RowSteps(move, np.array([m is not None for m in moves], dtype=bool))
+        yield from landed(0)
 
 
 def plan(steps: RowSteps, width: int, cfg: WobbleConfig | None = None) -> RowPlan:
@@ -202,7 +213,7 @@ def plan(steps: RowSteps, width: int, cfg: WobbleConfig | None = None) -> RowPla
         _ramp(shift, cfg.calm_shift, cfg.busy_shift), _ramp(angle, cfg.calm_angle, cfg.busy_angle)
     )
     trusted = _window_min(calm * ok, cfg.reach)
-    strength = np.minimum(np.clip(_smooth(trusted, 1.5), 0.0, 1.0), trusted)
+    strength = np.minimum(np.clip(_smooth(trusted, FADE_SIGMA), 0.0, 1.0), trusted)
 
     path = np.cumsum(steps.move, axis=0)
     # Smoothing twice over (2S - SS) follows a real turn's start and end closely: a plain
@@ -218,6 +229,34 @@ def plan(steps: RowSteps, width: int, cfg: WobbleConfig | None = None) -> RowPla
     most = np.radians(cfg.max_turn) * width / 2
     move[:, :, 1, 1] += (np.clip(turn, -most, most) - turn)[:, None]
     return RowPlan(move, strength)
+
+
+def plan_ahead(
+    moves: Iterable[F64 | None], width: int, cfg: WobbleConfig | None = None, block: int = 32
+) -> Iterator[RowPlan]:
+    """:func:`plan` in blocks of frames while the motion is still being measured, so a clip
+    can be cleaned meanwhile. A frame's correction depends only on the ``reach`` frames either
+    side of it, so the blocks together are the whole clip's plan."""
+    cfg = cfg or WobbleConfig()
+    path = 2 * round(3 * cfg.smooth_sigma)
+    fade = round(3 * cfg.average_sigma) + cfg.reach + round(3 * FADE_SIGMA)
+    reach = max(path, fade) + 1
+    held: list[F64 | None] = []  # from ``reach`` frames before the next one to plan
+    before = 0  # how many of them are planned already
+
+    def take(count: int) -> RowPlan:
+        nonlocal held, before
+        part = plan(_steps(held), width, cfg).part(slice(before, before + count))
+        drop = max(0, before + count - reach)
+        held, before = held[drop:], before + count - drop
+        return part
+
+    for m in moves:
+        held.append(m)
+        if len(held) - before == block + reach:
+            yield take(block)
+    if len(held) > before:
+        yield take(len(held) - before)
 
 
 def _over_time(x: F64, sigma: float) -> F64:

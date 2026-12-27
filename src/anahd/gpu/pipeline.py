@@ -17,6 +17,7 @@ from collections.abc import Callable, Iterator
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import TypeVar
 
 import cv2
 import numpy as np
@@ -1088,9 +1089,10 @@ def _norm_grid(pos: Tensor, w: int, h: int) -> Tensor:
 
 
 _END = object()
+T = TypeVar("T")
 
 
-def background(it: Iterator[np.ndarray], depth: int = 16) -> Iterator[np.ndarray]:
+def background(it: Iterator[T], depth: int = 16) -> Iterator[T]:
     """Run ``it`` in a thread, ``depth`` items ahead; errors surface in the consumer."""
     q: queue.Queue[object] = queue.Queue(depth)
     stop = threading.Event()
@@ -1313,9 +1315,10 @@ def enhance(
 def steady_warp(
     src: Path, info: VideoInfo, meas: Measured, opts: Options, device: torch.device
 ) -> RowWarp:
-    """Wobble and small shakes (``anahd.wobble``) measured over the recording, as per-frame
-    warps at the output size. ``stabilisation`` (0..100) scales the corrections; tricks and
-    fast moves get none at any setting (the plan fades them to zero)."""
+    """Wobble and small shakes (``anahd.wobble``) as per-frame warps at the output size. The
+    recording is measured in a thread while it is cleaned, a little ahead.
+    ``stabilisation`` (0..100) scales the corrections; tricks and fast moves get none at any
+    setting (the plan fades them to zero)."""
     from anahd import steady, wobble
     from anahd.media import read_frames
     from anahd.pipeline import _full_range
@@ -1323,9 +1326,9 @@ def steady_warp(
     crop = meas.crop
     ignore = meas.osd | steady.static_mask(meas.samples)
     frames = read_frames(src, info, crop, start=opts.start, duration=opts.duration)
-    steps = wobble.measure((_full_range(f, info).y for f in frames), ignore)
-    return RowWarp.from_plan(
-        wobble.plan(steps, crop.width),
+    moves = wobble.follow((_full_range(f, info).y for f in frames), ignore)
+    return RowWarp.from_plans(
+        background(wobble.plan_ahead(moves, crop.width)),
         wobble.loose_picture(meas.samples, meas.osd),
         opts.remaster.stabilisation / 100,
         (crop.width, crop.height),

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import cv2
 import numpy as np
 import pytest
@@ -16,6 +18,7 @@ from anahd.wobble import (
     loose_picture,
     measure,
     plan,
+    plan_ahead,
 )
 
 W, H = 480, 360
@@ -223,3 +226,53 @@ def test_the_osds_black_outline_stays_black_when_the_picture_moves() -> None:
     out = warp.warp(rgb, stage._with_outline(alpha), 0)[0].numpy()
     assert out[edge].mean() < 0.03  # still black
     assert np.abs(out - 0.8)[~edge & (strokes == 0)].max() < 0.05  # and no second copy
+
+
+@pytest.mark.parametrize("n", [0, 1, 13, 32, 45, 46, 200])
+def test_planning_while_measuring_gives_the_whole_clips_plan(n: int) -> None:
+    """Block by block, with a flip, shaking and unmeasured frames on the way."""
+    rng = np.random.default_rng(n)
+    move = rng.normal(0, 2.0, (n, KNOTS, 2, TERMS))
+    move[60:80, :, 1, 1] += np.radians(8.0) * W / 2
+    move[120:140, :, 1, 1] += np.radians(2.4) * W / 2  # half faded
+    moves = [None if i in (0, 31, 100, 101) else m for i, m in enumerate(move)]
+    ok = np.array([m is not None for m in moves], dtype=bool)
+    whole = plan(RowSteps(np.where(ok[:, None, None, None], move, 0.0), ok), W)
+    blocks = list(plan_ahead(iter(moves), W))
+    assert sum(len(b.move) for b in blocks) == n
+    if n:
+        assert np.allclose(np.concatenate([b.move for b in blocks]), whole.move, atol=1e-9)
+        assert np.allclose(np.concatenate([b.strength for b in blocks]), whole.strength)
+
+
+def test_a_plan_is_ready_before_the_clip_is_read() -> None:
+    read = 0
+
+    def moves() -> Iterator[np.ndarray]:
+        nonlocal read
+        for _ in range(1000):
+            read += 1
+            yield np.zeros((KNOTS, 2, TERMS))
+
+    assert len(next(plan_ahead(moves(), W)).move) == 32
+    assert read < 60
+
+
+def test_a_failed_reading_is_reported_not_skipped() -> None:
+    torch = pytest.importorskip("torch")
+    from anahd.gpu.pipeline import background
+    from anahd.remaster.stage import RowWarp
+
+    def moves() -> Iterator[np.ndarray]:
+        for _ in range(60):
+            yield np.zeros((KNOTS, 2, TERMS))
+        raise OSError("the recording could not be read")
+
+    warp = RowWarp.from_plans(
+        background(plan_ahead(moves(), W)), np.ones((H, W), np.float32), 1.0, (W, H), (W, H),
+        torch.device("cpu"),
+    )  # fmt: skip
+    grey, none = torch.full((3, H, W), 0.5), torch.zeros(H, W)
+    warp.warp(grey, none, 0)
+    with pytest.raises(OSError):
+        warp.warp(grey, none, 40)
