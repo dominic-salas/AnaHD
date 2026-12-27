@@ -30,6 +30,7 @@
 - **Tidier controls.** The steps stay centred, the footer's choices are single buttons with the
   present choice ticked, and Reset and the estimated speed stay in sight while the settings
   scroll. The TensorRT offer waits until there are clips.
+- **The "finished" notice says seconds** for short clips; it said "cleaned in 0 min".
 - **Updating removes the old version's libraries.** Earlier installers left some behind.
 
 ## 0.2.2 (2026-12-25)
