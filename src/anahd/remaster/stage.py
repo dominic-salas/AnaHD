@@ -35,7 +35,6 @@ FALLOFF = 0.1  # weight lost per frame of distance
 BLUR_TAPS = 8
 OSD_OUTLINE = 3  # source pixels: how far the OSD's black outline reaches past its strokes
 OUTLINE_DEPTH = 0.12  # how much darker (of full scale) than the strokes the outline is
-FILL_EDGE = 0.02  # of the picture, per edge: no fill colour from there (a black border)
 FILL_SIGMAS = (1.5, 4.0, 12.0)  # quarter-size px: what stands in behind the OSD
 # The C03's radial colour cast, measured on 8 dev clips (analog_look/shading.json,
 # 2026-10-21): fit within each row against r^2 and r^4, in 8-bit limited-range levels at
@@ -525,11 +524,11 @@ class RowWarp:
         """``rgb`` with the OSD filled from around it: the average of the known pixels, from
         the narrowest blur that reaches. Blurs are taken at a quarter of the size."""
         reach = F.max_pool2d(osd[None, None], 5, stride=1, padding=2)
-        cover = (reach * 4).clamp(0, 1)
-        inside = torch.zeros_like(cover)
-        ey, ex = round(FILL_EDGE * self.h), round(FILL_EDGE * self.w)
-        inside[..., ey : self.h - ey, ex : self.w - ex] = 1
-        usable = (1 - cover) * inside
+        # What never moves (the recording's black border, the quad's own parts) is neither
+        # painted over nor a source of colour.
+        loose = (self.free > 0).float()
+        cover = (reach * 4).clamp(0, 1) * loose
+        usable = (1 - cover) * loose
         known = F.avg_pool2d(usable, 4)
         part = F.avg_pool2d(rgb[None] * usable, 4)
         fill = torch.zeros_like(part)

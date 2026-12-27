@@ -10,10 +10,12 @@ import pytest
 
 from anahd.steady import _smooth
 from anahd.wobble import (
+    BORDER_STEP,
     KNOTS,
     TERMS,
     RowSteps,
     WobbleConfig,
+    black_border,
     knot_heights,
     loose_picture,
     measure,
@@ -121,6 +123,24 @@ def test_the_border_and_the_quads_own_parts_are_held() -> None:
     assert free[60:200, 60:-60].min() > 0.95  # the scene is free to move
 
 
+def test_a_black_border_is_found_and_held() -> None:
+    samples = []
+    for i in range(20):
+        y = _scene(i)[:H, :W].copy()
+        y[:7] = 46  # black is lifted in many recordings
+        y[:, -4:] = 40
+        if i % 6 == 0:  # torn frames
+            y[:7] = _scene(i)[50:57, :W]
+        samples.append(y)
+    none = np.zeros((H, W), bool)
+    assert black_border(samples, none) == (7 + BORDER_STEP, 0, 0, 4 + BORDER_STEP)
+    free = loose_picture(samples, none)
+    assert free[: 7 + BORDER_STEP].max() == free[:, -4 - BORDER_STEP :].max() == 0.0
+    assert free[60:200, 60:-60].min() > 0.95
+    assert black_border([_scene(i)[:H, :W] for i in range(9)], none) == (0, 0, 0, 0)
+    assert black_border([], none) == (0, 0, 0, 0)
+
+
 def test_the_osd_stays_and_is_not_drawn_twice() -> None:
     torch = pytest.importorskip("torch")
     from anahd.remaster.stage import RowWarp
@@ -202,7 +222,9 @@ def test_the_sides_may_move_differently_from_the_middle() -> None:
     assert np.allclose(fit, [[1.0, 2.0, 0.0], [0.5, -1.5, 3.0]], atol=0.05)
 
 
-@pytest.mark.parametrize(("sky", "line"), [(0.92, 200), (0.92, 52), (0.6, 200), (0.1, 200)])
+@pytest.mark.parametrize(
+    ("sky", "line"), [(0.92, 200), (0.92, 52), (0.92, 46), (0.6, 200), (0.1, 200)]
+)
 def test_the_osds_black_outline_stays_and_leaves_no_shadow(sky: float, line: int) -> None:
     """On a bright, middle and dark picture, and near the recording's black top border."""
     torch = pytest.importorskip("torch")
@@ -222,14 +244,16 @@ def test_the_osds_black_outline_stays_and_leaves_no_shadow(sky: float, line: int
     stage = Remaster((W, H), alpha, NO_LOOK, torch.device("cpu"))
     move = np.zeros((1, KNOTS, 2, TERMS))
     move[..., 0, 0] = 8.0
+    free = np.ones((H, W), np.float32)
+    free[:5] = 0.0  # as loose_picture has it for a black border
     warp = RowWarp.from_plan(
-        RowPlan(move, np.ones(1)), np.ones((H, W), np.float32), 1.0, (W, H), (W, H),
-        torch.device("cpu"),
-    )  # fmt: skip
+        RowPlan(move, np.ones(1)), free, 1.0, (W, H), (W, H), torch.device("cpu")
+    )
     out = warp.warp(y[None].repeat(3, 1, 1), stage._with_outline(alpha, y), 0)[0].numpy()
     assert out[edge].mean() < 0.03  # still black
     rest = ~edge & (strokes == 0)
     rest[:8] = False
+    assert out[:4].max() < 0.02  # nothing painted into the border
     assert np.abs(out - sky)[rest].max() < 0.05  # no second copy, no shadow
 
 

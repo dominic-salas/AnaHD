@@ -34,6 +34,10 @@ TERMS = 3  # along a row, with s from -1 (left edge) to 1: constant, s, s*s - 1/
 CONTRAST = 3.0  # how far local contrast may be raised before features are looked for
 FIXED_OUTLINE = 0.55  # share of samples' outlines that agree (scene 0.2-0.3, a duct 0.8+)
 FADE_SIGMA = 1.5  # frames: how softly the correction fades out and in around a trick
+BORDER_MOST = 0.03  # of the height or width: a black border is no wider than this
+BORDER_BLACK = 64  # of 255: a border is no brighter
+BORDER_FLAT = 12  # of 255: nor does it vary more, along it or towards its edge
+BORDER_STEP = 3  # source pixels from black to picture
 BORDER_EASE = 0.05  # of the width: from no correction at the border to all of it
 
 
@@ -267,10 +271,11 @@ def _over_time(x: F64, sigma: float) -> F64:
 
 
 def loose_picture(samples: list[Plane], osd: BoolMask) -> NDArray[np.float32]:
-    """0..1: how far each pixel may follow its row's correction. 0 at the picture's border,
-    so no edge ever shows, and on parts of the quad in view (prop guards, frame arms), which
-    shake with the camera and so stand still in the recording; 1 on the scene. In between
-    the correction eases off, so nothing is drawn twice.
+    """0..1: how far each pixel may follow its row's correction. 0 at the picture's border and
+    on a black border the recording has inside it, so no edge ever shows, and on parts of the
+    quad in view (prop guards, frame arms), which shake with the camera and so stand still in
+    the recording; 1 on the scene. In between the correction eases off, so nothing is drawn
+    twice.
 
     A fixed part's outline points the same way in every sample whatever the light does; the
     scene's outlines come and go."""
@@ -297,10 +302,33 @@ def loose_picture(samples: list[Plane], osd: BoolMask) -> NDArray[np.float32]:
     soft = cv2.GaussianBlur(grown, (0, 0), 0.012 * small[0])
     held = cv2.resize(soft, (w, h), interpolation=cv2.INTER_LINEAR)
     ease = BORDER_EASE * w
-    xs = np.minimum(np.arange(w), np.arange(w)[::-1]) / ease
-    ys = np.minimum(np.arange(h), np.arange(h)[::-1]) / ease
+    top, bottom, left, right = black_border(samples, osd)
+    xs = np.minimum(np.arange(w) - left, np.arange(w)[::-1] - right) / ease
+    ys = np.minimum(np.arange(h) - top, np.arange(h)[::-1] - bottom) / ease
     border = np.minimum(_ease(xs)[None, :], _ease(ys)[:, None])
     return np.asarray(np.clip(1.0 - 1.3 * held, 0.0, 1.0) * border, dtype=np.float32)
+
+
+def black_border(samples: list[Plane], osd: BoolMask) -> tuple[int, int, int, int]:
+    """Rows at the top and bottom and columns at the left and right that stay black, with the
+    soft step to the picture; 0 where the picture reaches the edge. At most BORDER_MOST."""
+    if not samples:
+        return 0, 0, 0, 0
+    some = np.stack(samples).astype(np.float32)
+    seen = np.where(osd, np.nan, some)
+
+    def lines(edge: NDArray[np.float32]) -> int:
+        """``edge``: (samples, lines from the edge inwards, pixels). Middle values over the
+        samples, so torn frames do not count; black itself is lifted in many recordings."""
+        edge = edge[:, : round(BORDER_MOST * edge.shape[1])]
+        low, mid, high = np.median(np.nanpercentile(edge, (10, 50, 90), axis=2), axis=1)
+        if mid[0] > BORDER_BLACK or high[0] - low[0] > BORDER_FLAT:
+            return 0
+        picture = (np.abs(mid - mid[0]) > BORDER_FLAT) | (high - low > BORDER_FLAT)
+        return (int(np.argmax(picture)) if picture.any() else len(picture)) + BORDER_STEP
+
+    down, across = seen, seen.transpose(0, 2, 1)
+    return lines(down), lines(down[:, ::-1]), lines(across), lines(across[:, ::-1])
 
 
 def _ease(x: F64) -> F64:
