@@ -201,10 +201,19 @@ class SparkleConfig:
     still: float = 0.08  # px: a neighbour with less motion than this may be a repeat
     moving: float = 0.4  # px per frame: ... if the others move at least this much
     same: float = 6.0  # a block this close to the one before it in time may be left over
+    repeat: float = 0.4  # ... and a frame with this share of such blocks is a repeat
     match_sigma: float = 10.0  # difference from the sources' consensus halving a weight
     second_hand: float = 0.02  # weight of a rebuilt block as a source, next to a recorded one
     stray: float = 8.0  # px: motion this far off the camera's own is halved towards it
+    window: int = 11  # px at half size: what a motion has to fit around each spot
+    noise: float = 60.0  # a pixel further off than this counts as this much: it is noise
+    stay: float = 0.5  # what a motion from nearby has to fit better by
+    beyond: float = 4.0  # a block this far, on average, outside all its neighbours is bad
+    tint: float = 1.0  # colour this far outside all the neighbours' is noise
+    fringe: float = 0.1  # ... plus this much of the colour contrast around it
+    shade: float = 6.0  # ... after a drift of the whole picture's colour of up to this much
     text: float = 12.0  # OSD changes less than this from one frame to the next
+    stands_out: float = 70.0  # ... and has at least this much contrast within 4 px
     overlay: float = 20.0  # a pixel this close to its neighbours, unmoved, is OSD: kept
 
 
@@ -241,6 +250,8 @@ class _Held:
     flow: Tensor | None = None
     stale: Tensor | None = None  # (ny, nx) bool: blocks as they were in the frame before
     tidy: Frame | None = None  # with a first repair, to follow motion on
+    colour: list[tuple[Tensor, Tensor]] = field(default_factory=list)  # least and most its
+    #   neighbours show of u and of v, around each spot
 
 
 Planes = tuple[Tensor, Tensor, Tensor]
@@ -280,8 +291,10 @@ class SparkleRepair:
         self.held[self.count] = _Held(f, self.count, self._echo(f))
         if self.count:
             last = self.held[self.count - 1].raw
-            self.held[self.count].stale = self._unchanged(f, last)
-            self._note_text(last, f)
+            stale = self._unchanged(f, last)
+            self.held[self.count].stale = stale
+            if float(stale.float().mean()) < self.cfg.repeat:  # else noise would pass for text
+                self._note_text(last, f)
         self.count += 1
         yield from self._advance(end=False)
 
@@ -403,6 +416,8 @@ class SparkleRepair:
         the recording ever shows any is the same in both. Elsewhere the scene shows through,
         and a frame can lend it to others."""
         same = ((f.y - last.y).abs() < self.cfg.text).float() * self.osd_near
+        # Text stands out from what is around it; plain grass that barely moved does not.
+        same = same * (ops.dilate(f.y, 4) + ops.dilate(-f.y, 4) > self.cfg.stands_out).float()
         text = ops.dilate((ops.box_mean(same, 3) > 0.5).float(), 2) * self.osd_near
         last.text = text if last.text is None else torch.maximum(last.text, text)
         f.text = text
@@ -482,13 +497,15 @@ class SparkleRepair:
         self._run = self._run + 1 if lost else 0
         self.stats.lost += lost
         self.stats.longest = max(self.stats.longest, self._run)
-        self._see_rim(h.raw, h.bad)
+        last = self.held.get(h.n - 1)
+        self._see_rim(h.raw, h.bad, None if last is None else last.raw)
         n = int(h.bad.sum())
         if n == 0 or est is None:
             return h.raw, none  # nothing found: the recording, bit for bit
         self.stats.touched += 1
         self.stats.blocks += n
-        return self._paste(h.raw, h.bad, *est, overlay=self._overlay(h)), h.bad
+        out = self._paste(h.raw, h.bad, *est, overlay=self._overlay(h))
+        return self._recoloured(out, h, est), h.bad
 
     def _rebuild_little(self, h: _Held, bad: Tensor, flow: Tensor) -> tuple[Planes, Tensor]:
         """An all but clean frame: what it should show, and its bad blocks. On fine edges in
@@ -526,6 +543,7 @@ class SparkleRepair:
             near, flow = [near[i] for i in pick], flow[pick]
             there = self.b.paint(ops.dilate3(h.bad.float())) > 0
             flow = torch.where(there, self._even(flow), flow)
+            flow = self._settled(h.raw, flow, [self._look(n) for n in near])
             h.offsets = [n - h.n for n in near]
             est, bad, _ = self._estimate(h, flow, wary=True)
             h.bad = bad | (first & self.rim_blocks) | h.echo
@@ -570,10 +588,14 @@ class SparkleRepair:
             return False
         return float((a[seen] / b[seen].clamp_min(0.5)).median()) > self.cfg.torn
 
-    def _see_rim(self, f: Frame, bad: Tensor) -> None:
+    def _see_rim(self, f: Frame, bad: Tensor, last: Frame | None) -> None:
         if self.still is None:
             self.still = Frame(f.y.clone(), f.u.clone(), f.v.clone())
         ok = (self._soft(bad) == 0) & (self.rim > 0)
+        if last is not None:  # noise missed in the rim is gone a frame later
+            step = (f.u - last.u).abs() + (f.v - last.v).abs()
+            step = (f.y - last.y).abs() + F.interpolate(step[None, None], scale_factor=2)[0, 0]
+            ok = ok & (step < self.cfg.overlay)
         half = F.max_pool2d(1.0 - ok[None, None].float(), 2)[0, 0] == 0
         s = self.still
         s.y = torch.where(ok, f.y, s.y)
@@ -592,7 +614,34 @@ class SparkleRepair:
         ty, tu, tv = (w[idx] for w in tidy)
         x = self.b.measure(h.raw.y, h.raw.u, h.raw.v, ty, tu, tv, seen)
         p = torch.sigmoid(self.net(x[None]))[0]
-        return (y, u, v), self._mark(p, wary) & ~self.rim_blocks, p
+        bad = self._mark(p, wary)
+        h.colour = [_span(tidy[1]), _span(tidy[2])]
+        if wary:  # faint noise blocks: not much out of place, but nowhere in the others
+            bare = self.b.keep if h.raw.text is None else 1.0 - h.raw.text  # no OSD now
+            beyond = self.b.mean(_outside(h.raw.y, *_span(tidy[0])) * bare)
+            bad = bad | (beyond > self.cfg.beyond * self.b.mean(bare).clamp_min(0.2))
+        return (y, u, v), bad & ~self.rim_blocks, p
+
+    def _recoloured(self, f: Frame, h: _Held, est: Planes) -> Frame:
+        """``f`` without the faint patches of colour that are left: noise often spares a
+        block's brightness. Colour is soft, so what the neighbours show of it can stand in
+        without a trace, and a small deviation from all of them is enough to go by."""
+        if not h.colour:
+            return f
+        cfg, tint = self.cfg, []
+        off = torch.zeros_like(f.u)
+        for p, q, (lo, hi) in zip((f.u, f.v), est[1:], h.colour, strict=True):
+            d = (p - q).clamp(-cfg.shade, cfg.shade)  # the whole picture's colour may drift
+            drift = ops.gaussian(d, 16.0)
+            # At the edge of something colourful a small shift alone makes a difference.
+            edge = ops.dilate(hi, 2) + ops.dilate(-lo, 2)
+            far = ops.box_mean(_outside(p - drift, lo, hi), 3) - cfg.fringe * edge
+            off = torch.maximum(off, far)
+            tint.append(q + drift)
+        osd = 1.0 - self.b.keep if f.text is None else f.text
+        clear = (F.max_pool2d(osd[None, None], 2)[0, 0] == 0) & (self.rim[::2, ::2] == 0)
+        m = ops.box_mean(ops.dilate(((off > cfg.tint) & clear).float(), 3), 3) * clear
+        return Frame(f.y, f.u + (tint[0] - f.u) * m, f.v + (tint[1] - f.v) * m, text=f.text)
 
     def _source(self, h: _Held, n: int, flow: Tensor) -> tuple[Frame, Tensor, Tensor, float]:
         """Frame ``n`` to rebuild frame ``h`` from: finished if it is, else as recorded."""
@@ -619,6 +668,7 @@ class SparkleRepair:
         ys = torch.stack([o.raw.y for o in near])
         same = ((ys - h.raw.y).abs() < self.cfg.overlay).float()
         still = (same[: len(before)].amax(0) * same[len(before) :].amax(0)) * self.osd_near
+        still = still * (same.sum(0) >= min(3, len(near)))  # noise can match one or two
         # A stroke is more than a pixel; a chance match in the noise is not.
         where = (ops.box_mean(still, 3) > 0.4).float() * still
         y = (ys * same).sum(0) / same.sum(0).clamp_min(1.0)
@@ -666,6 +716,40 @@ class SparkleRepair:
         near = F.unfold(F.pad(small, (1, 1, 1, 1), mode="replicate"), 3)
         small = near.view(s, 2, 9, h // 8, w // 8).median(2).values
         return F.interpolate(small, size=(h, w), mode="bilinear", align_corners=False)
+
+    def _settled(self, f: Frame, flow: Tensor, frames: list[Frame]) -> Tensor:
+        """The motion, with each spot free to move as one nearby does if that fits the
+        recording around it better. Something close, such as a pole in front of grass, moves
+        on its own: motion evened out across its edge would bend it. Noise fits no motion, so
+        it has no say."""
+        cfg, step = self.cfg, round(self.b.size / 2)  # a block, at half size
+        half = [ops.area_half(f.y), f.u, f.v]
+        there = [
+            torch.stack(p)[:, None]
+            for p in zip(*((ops.area_half(o.y), o.u, o.v) for o in frames), strict=True)
+        ]
+        keep = ops.area_half(1.0 - self.osd_near)
+        den = ops.box_mean(keep, cfg.window).clamp_min(0.02)
+        flow = ops.area_half(flow)
+
+        def misfit(m: Tensor) -> Tensor:
+            at = _norm(self.grid_c + m * 0.5)
+            off = torch.zeros_like(m[:, 0])
+            for p, q in zip(half, there, strict=True):
+                w = F.grid_sample(q, at, padding_mode="border", align_corners=True)[:, 0]
+                off += (w - p).abs()
+            return ops.box_mean(off.clamp(max=cfg.noise) * keep, cfg.window) / den
+
+        least = misfit(flow)
+        for reach in (8, 4, 2, 1, 3):  # blocks
+            start = flow
+            for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                m = _shifted(start, dy * reach * step, dx * reach * step)
+                off = misfit(m) + cfg.stay
+                better = off < least
+                flow = torch.where(better[:, None], m, flow)
+                least = torch.where(better, off, least)
+        return flow.repeat_interleave(2, -2).repeat_interleave(2, -1)
 
     def _steady(self, flow: Tensor, bad: Tensor) -> Tensor:
         """The motion of a whole picture, smooth and led by its good blocks: a camera's
@@ -854,6 +938,23 @@ class SparkleRepair:
             (f.v + (v - f.v) * mc).clamp(0, 255),
             text=f.text,
         )
+
+
+def _span(x: Tensor) -> tuple[Tensor, Tensor]:
+    """The least and the most (S, h, w) shows within a pixel of each spot."""
+    return -ops.dilate((-x).amax(0), 1), ops.dilate(x.amax(0), 1)
+
+
+def _outside(x: Tensor, lo: Tensor, hi: Tensor) -> Tensor:
+    return (x - hi).clamp_min(0.0) + (lo - x).clamp_min(0.0)
+
+
+def _shifted(x: Tensor, dy: int, dx: int) -> Tensor:
+    """``x`` as it is ``dy`` rows down and ``dx`` columns to the right, held at the border."""
+    h, w = x.shape[-2:]
+    row = (torch.arange(h, device=x.device) + dy).clamp(0, h - 1)
+    col = (torch.arange(w, device=x.device) + dx).clamp(0, w - 1)
+    return x[..., row, :][..., col]
 
 
 def _grid(w: int, h: int, device: torch.device) -> Tensor:

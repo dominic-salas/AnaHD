@@ -231,3 +231,38 @@ def test_the_ground_between_osd_strokes_is_not_masked() -> None:
     assert not got[104:116, 72:84].any()  # between two strokes
     none = strokes(SimpleNamespace(osd=np.zeros((H, W), bool), samples=samples))  # type: ignore[arg-type]
     assert not none.any()
+
+
+def test_something_close_keeps_its_own_motion() -> None:
+    """A pole in front of grass moves on its own. Where the motion found misses that, it is
+    taken over from the part of the pole where it does not."""
+    _, _, repair = _run(_clean(3))
+    grass, grey = _clean(2), torch.full((H // 2, W // 2), 128.0)
+    pole = 6  # pixels to the right, where the grass goes 3 to the left and 1 up
+    for i, y in enumerate(grass):
+        y[:, 150 + pole * i : 174 + pole * i] = 200.0
+        _sparkle(y, 0.1, i)
+    now, then = (sp.Frame(torch.from_numpy(y), grey, grey) for y in grass)
+    flow = torch.tensor([-3.0, -1.0])[None, :, None, None].repeat(1, 1, H, W)
+    flow[0, 0, 160:, 146:178] = pole  # found along its lower part only
+    with torch.inference_mode():
+        out = repair._settled(now, flow, [then])[0, 0]
+    right = (out - pole).abs() < 0.5
+    assert float(right[20:150, 152:172].float().mean()) > 0.8  # the rest is flat: no matter
+    assert float(right[20:150, 20:120].float().mean()) < 0.05
+
+
+def test_a_faint_patch_of_colour_goes() -> None:
+    """Noise often spares a block's brightness and only tints it."""
+    frames = _clean(9)
+    for i, f in enumerate(frames):
+        _sparkle(f, 0.06, i)
+    grey = torch.full((H // 2, W // 2), 128.0)
+    given = [sp.Frame(torch.from_numpy(y), grey.clone(), grey.clone()) for y in frames]
+    given[4].u[40:44, 80:88] += 10.0
+    index = {id(f): i for i, f in enumerate(given)}
+    blocks = sp.Blocks(W, H, 8.0, torch.ones(H, W))
+    repair = sp.SparkleRepair(blocks, sp.load_net(torch.device("cpu")), _flow(index))
+    with torch.inference_mode():
+        out = [g for f in given for g in repair.push(f)] + list(repair.flush())
+    assert float((out[4].u[40:44, 80:88] - 128.0).abs().max()) < 1.5
