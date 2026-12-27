@@ -190,11 +190,11 @@ def test_a_mere_doubt_in_a_clean_frame_changes_nothing(monkeypatch: pytest.Monke
     planes = (given[2].y, given[2].u, given[2].v)
     monkeypatch.setattr(repair, "_estimate", lambda *a, **k: (planes, second > 0.25, second))
     h = sp._Held(given[2], 2, torch.zeros(repair.b.ny, 1, dtype=torch.bool))
-    h.chance, h.flow = first, torch.zeros(4, 2, H, W)
-    _, bad = repair._rebuild_little(h, first > 0.25)
+    h.chance, flow = first, torch.zeros(4, 2, H, W)
+    _, bad = repair._rebuild_little(h, first > 0.25, flow)
     assert bad.nonzero().tolist() == [[4, 9], [4, 10]]
     repair.held[max(repair.held)].share = 0.2  # with damage close by a doubt is enough
-    _, bad = repair._rebuild_little(h, first > 0.25)
+    _, bad = repair._rebuild_little(h, first > 0.25, flow)
     assert bad.nonzero().tolist() == [[4, 4], [4, 9], [4, 10]]
 
 
