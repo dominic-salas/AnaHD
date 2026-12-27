@@ -60,6 +60,15 @@ class BreakupConfig:
     # neighbours agree on (and they have at least ``colour_min`` levels of it).
     colour_loss: float = 0.35
     colour_min: float = 4.0
+    # Hue twist: breakup turns the colour phase of whole rows (blue comes out green, yellow red)
+    # while the picture stays readable. Measured where the neighbours can be believed, undone
+    # over the whole row, so it also reaches what the flow lost (thin, near, fast things).
+    twist_rows: int = 5  # chroma rows fitted together
+    twist_share: float = 0.15  # of the row must be believable, full strength at twice this
+    twist_fit: float = 0.12  # share of the row's colour the twist explains to start, ...
+    twist_fit_full: float = 0.3  # ...and for full strength
+    twist_colour: float = 3.0  # levels: least colour variation in the row to measure it on
+    twist_angle: float = 12.0  # degrees left alone; full strength at twice this
     whole: float = 0.6  # share of rows flagged that makes the whole frame bad
     whole_level: float = 8.0  # levels: a frame whose median row disagrees this much...
     whole_snow: float = 1.15  # ...with this much extra fine detail is bad as a whole
@@ -248,6 +257,47 @@ def chroma_noise(u: Tensor, v: Tensor) -> Tensor:
     5x5. Low in clean analog video (colour is band-limited), high in colour snow."""
     n = (u - ops.gaussian(u, 1.5)).abs() + (v - ops.gaussian(v, 1.5)).abs()
     return ops.box_mean(n, 5)
+
+
+def untwist(
+    cu: Tensor, cv: Tensor, ru: Tensor, rv: Tensor, w: Tensor, cfg: BreakupConfig
+) -> tuple[Tensor, Tensor]:
+    """The centre's chroma (h, w) with each row's hue twist undone. ``ru``, ``rv``: what the
+    neighbours agree the colour is; ``w``: 0..1, how far that can be believed per pixel.
+
+    Per row the centre is fitted as the reference turned by an angle, scaled and shifted
+    (weighted least squares on U + iV); the inverse is applied to the whole row. A row with
+    too little to go on, no clear twist or a poor fit is returned as it was."""
+
+    def rows(x: Tensor) -> Tensor:
+        return smooth_rows((w * x).sum(-1), cfg.twist_rows)
+
+    n = smooth_rows(w.sum(-1), cfg.twist_rows)
+    d = n.clamp_min(1.0)
+    mcu, mcv, mru, mrv = rows(cu) / d, rows(cv) / d, rows(ru) / d, rows(rv) / d
+    re = rows(cu * ru + cv * rv) / d - (mcu * mru + mcv * mrv)
+    im = rows(cv * ru - cu * rv) / d - (mcv * mru - mcu * mrv)
+    vr = (rows(ru * ru + rv * rv) / d - (mru * mru + mrv * mrv)).clamp_min(1e-3)
+    vc = (rows(cu * cu + cv * cv) / d - (mcu * mcu + mcv * mcv)).clamp_min(1e-3)
+    size = torch.sqrt(re * re + im * im).clamp_min(1e-6)
+    fit = size * size / (vr * vc)
+    angle = torch.rad2deg(torch.atan2(im, re)).abs()
+
+    def ramp(x: Tensor, lo: float, hi: float) -> Tensor:
+        return ((x - lo) / (hi - lo)).clamp(0.0, 1.0)
+
+    k = ramp(fit, cfg.twist_fit, cfg.twist_fit_full)
+    k = k * ramp(angle, cfg.twist_angle, 2 * cfg.twist_angle)
+    k = k * ramp(n / w.shape[-1], cfg.twist_share, 2 * cfg.twist_share)
+    k = k * ramp(torch.sqrt(vr), cfg.twist_colour, 1.5 * cfg.twist_colour)
+    k = smooth_rows(k, 5)[:, None]
+    # Turn back, and take excess colour down; faded colour is not boosted (that is noise).
+    gain = (size / vr).clamp_min(1.0)
+    c, s = (re / size / gain)[:, None], (im / size / gain)[:, None]
+    du, dv = cu - mcu[:, None], cv - mcv[:, None]
+    out_u = mru[:, None] + c * du + s * dv
+    out_v = mrv[:, None] + c * dv - s * du
+    return cu + k * (out_u - cu), cv + k * (out_v - cv)
 
 
 def smooth_rows(x: Tensor, size: int) -> Tensor:

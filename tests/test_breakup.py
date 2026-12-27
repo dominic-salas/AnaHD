@@ -29,6 +29,7 @@ pytestmark = pytest.mark.gpu
 DEV = torch.device("cuda")
 W, H = 480, 360  # RAFT needs the half-size frame to stay above ~200x150
 BAND = slice(150, 174)  # rows of the snow band
+TWIST = slice(80, 110)  # chroma rows with a turned hue
 
 
 def test_second_smallest_matches_kthvalue() -> None:
@@ -103,19 +104,38 @@ def _cleaner(repair: bool) -> Cleaner:
     )
 
 
-def _fused(c: Cleaner, raws: list[np.ndarray]) -> list[Tensor]:
+def _fused_planes(c: Cleaner, raws: list[np.ndarray]) -> list[tuple[Tensor, Tensor, Tensor]]:
     """The centre planes after fusion (repaired first when the cleaner repairs)."""
     out = []
     with torch.inference_mode():
         prepared: list[Prepared] = [c.prepare(r) for r in raws]
         for centre, nbs in _windows(iter(prepared), c.cfg.radius):
             if c.detector is None:
-                y, _, _ = c.fuse(centre, nbs)
+                y, u, v = c.fuse(centre, nbs)
             else:
                 a = c.repair(c.detector, centre, c.align(centre, nbs))
-                y, _, _ = c.blend(centre.y, centre.u, centre.v, a)
-            out.append(y.clone())
+                y, u, v = c.blend(centre.y, centre.u, centre.v, a)
+            out.append((y.clone(), u.clone(), v.clone()))
     return out
+
+
+def _fused(c: Cleaner, raws: list[np.ndarray]) -> list[Tensor]:
+    return [y for y, _, _ in _fused_planes(c, raws)]
+
+
+def _twisted(angle: float) -> tuple[list[np.ndarray], np.ndarray, np.ndarray]:
+    """Colour stripes panning with the scene; frame 4 has the hue of some rows turned."""
+    raws = []
+    for t in range(9):
+        x = (np.arange(W // 2) - 0.75 * t) / 9.0
+        u = np.repeat(25.0 * np.sin(x)[None, :], H // 2, axis=0)
+        v = np.repeat(25.0 * np.cos(x / 2)[None, :], H // 2, axis=0)
+        if t == 4:
+            true_u, true_v = u.copy() + 128, v.copy() + 128
+            z = (u[TWIST] + 1j * v[TWIST]) * np.exp(1j * np.radians(angle))
+            u[TWIST], v[TWIST] = z.real, z.imag
+        raws.append(_raw(_scene(t), u + 128, v + 128))
+    return raws, true_u, true_v
 
 
 def test_a_snow_band_is_repaired() -> None:
@@ -146,3 +166,27 @@ def test_graph_replay_matches_eager() -> None:
     graphed = _fused(c, raws)
     for a, b in zip(eager, graphed, strict=True):
         assert (a - b).abs().max().item() < 1e-3
+
+
+def test_a_hue_twist_is_undone() -> None:
+    raws, true_u, true_v = _twisted(100.0)
+    truth = [torch.from_numpy(p).to(DEV).float() for p in (true_u, true_v)]
+    inner = (slice(TWIST.start + 2, TWIST.stop - 2), slice(8, W // 2 - 8))
+    errors = []
+    for repair in (False, True):
+        planes = _fused_planes(_cleaner(repair), raws)[4][1:]
+        pairs = zip(planes, truth, strict=True)
+        errors.append(sum((a[inner] - b[inner]).abs().mean().item() for a, b in pairs))
+    assert errors[0] > 10.0
+    assert errors[1] < errors[0] / 15
+
+
+def test_graph_replay_matches_eager_in_colour() -> None:
+    raws, _, _ = _twisted(100.0)
+    eager = _fused_planes(_cleaner(True), raws)
+    c = _cleaner(True)
+    c.gcfg = GpuConfig(repair=True, graphs=True)
+    graphed = _fused_planes(c, raws)
+    for a, b in zip(eager, graphed, strict=True):
+        for p, q in zip(a, b, strict=True):
+            assert (p - q).abs().max().item() < 1e-3
