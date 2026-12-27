@@ -14,6 +14,7 @@ from __future__ import annotations
 import multiprocessing as mp
 import queue
 import time
+import traceback
 from multiprocessing.process import BaseProcess
 from multiprocessing.queues import Queue
 from pathlib import Path
@@ -67,6 +68,7 @@ def work(
     """The worker process's main: never raises, always ends with "done" or "failed"."""
     messages.put(("stage", "Starting"))
     from anahd import bundle, cli
+    from anahd.app import problems
     from anahd.errors import AnaHDError
 
     bundle.setup()
@@ -91,6 +93,7 @@ def work(
     except AnaHDError as exc:
         messages.put(("failed", str(exc)))
     except BaseException as exc:
+        problems.remember(traceback.format_exc())
         messages.put(("failed", f"{type(exc).__name__}: {exc}"))
 
 

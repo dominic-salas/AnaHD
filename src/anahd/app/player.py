@@ -118,7 +118,7 @@ class Screen(QWidget):
 
     def __init__(self) -> None:
         super().__init__()
-        self.setMinimumSize(320, 200)
+        self.setMinimumSize(320, 160)
         self._pixmap: QPixmap | None = None
         self.message = "Pick a clip to preview it"
         self.palette_ = theme.DARK

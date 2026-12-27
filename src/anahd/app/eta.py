@@ -18,6 +18,17 @@ STABLE = 0.05  # they agree within 5 %
 CATCH_UP = 1.0  # seconds of correction per update at most
 
 
+def spent(seconds: float) -> str:
+    """How long a batch took, to read: "27 s", "3 min", "1 h 5 min"."""
+    if seconds < 60:
+        return f"{max(int(seconds), 1)} s"
+    minutes = round(seconds / 60)
+    if minutes < 60:
+        return f"{minutes} min"
+    hours, rest = divmod(minutes, 60)
+    return f"{hours} h {rest} min" if rest else f"{hours} h"
+
+
 @dataclass
 class Eta:
     samples: deque[tuple[float, int]] = field(default_factory=deque)  # (time, frames done)

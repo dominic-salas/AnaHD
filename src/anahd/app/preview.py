@@ -4,7 +4,7 @@ by a line that can be dragged across the picture, with a slider to pick the mome
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPaintEvent, QPen, QPixmap
+from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPaintEvent, QPixmap
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QSlider, QStyle, QVBoxLayout, QWidget
 
 from anahd.app import theme
@@ -15,14 +15,15 @@ class Wipe(QWidget):
 
     def __init__(self) -> None:
         super().__init__()
-        self.setMinimumSize(320, 240)
+        self.setMinimumSize(320, 160)
         self.setMouseTracking(True)
         self._before: QPixmap | None = None
         self._after: QPixmap | None = None
-        self._split = 0.5
+        self.split = 0.5
         self._message = "Pick a clip to compare"
         self.palette_ = theme.DARK
         self.fonts = theme.Fonts()
+        self.backdrop = True  # a panel behind the picture; without it only the picture shows
 
     def show_pair(self, before: QPixmap | None, after: QPixmap | None, message: str = "") -> None:
         self._before, self._after, self._message = before, after, message
@@ -43,7 +44,7 @@ class Wipe(QWidget):
 
     def _move(self, x: float) -> None:
         box = self._picture()
-        self._split = min(max((x - box.left()) / max(box.width(), 1), 0.0), 1.0)
+        self.split = min(max((x - box.left()) / max(box.width(), 1), 0.0), 1.0)
         self.update()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
@@ -53,14 +54,14 @@ class Wipe(QWidget):
         if event.buttons() & Qt.MouseButton.LeftButton:
             self._move(event.position().x())
         box = self._picture()
-        near = abs(event.position().x() - (box.left() + self._split * box.width())) < 12
+        near = abs(event.position().x() - (box.left() + self.split * box.width())) < 12
         self.setCursor(Qt.CursorShape.SplitHCursor if near else Qt.CursorShape.ArrowCursor)
 
     def paintEvent(self, event: QPaintEvent) -> None:
         p = self.palette_
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        painter.fillRect(self.rect(), QColor(p.surface))
+        painter.fillRect(self.rect(), QColor(p.surface if self.backdrop else p.bg))
         box = self._picture()
         painter.setFont(theme.text_font(self.fonts.sans, 10))
         if self._before is None and self._after is None:
@@ -68,7 +69,7 @@ class Wipe(QWidget):
             painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self._message)
             painter.end()
             return
-        cut = box.left() + round(self._split * box.width())
+        cut = box.left() + round(self.split * box.width())
         if self._before is not None:
             painter.save()
             painter.setClipRect(QRect(box.left(), box.top(), cut - box.left(), box.height()))
@@ -86,10 +87,12 @@ class Wipe(QWidget):
             painter.drawText(
                 right, Qt.AlignmentFlag.AlignCenter, self._message or "Not cleaned yet"
             )
-        painter.setPen(QPen(QColor("#ffffff"), 2))
-        painter.drawLine(cut, box.top(), cut, box.bottom())
+        # A filled strip: a line's square ends would stick out of the picture.
+        painter.fillRect(QRect(cut - 1, box.top(), 2, box.height()), QColor("#ffffff"))
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor("#ffffff"))
-        painter.drawEllipse(QPointF(cut, box.center().y()), 5, 5)
+        painter.drawEllipse(QPointF(cut, box.center().y()), 6, 6)
 
         painter.setFont(theme.text_font(self.fonts.sans, 9.5, 600))
 

@@ -5,12 +5,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QModelIndex, QObject, QPersistentModelIndex, QRect, QSize, Qt, Signal
+from PySide6.QtCore import QModelIndex, QObject, QPersistentModelIndex, QRect, QSize, Qt
 from PySide6.QtGui import (
     QColor,
-    QDragEnterEvent,
-    QDragMoveEvent,
-    QDropEvent,
     QFontMetrics,
     QPainter,
     QPaintEvent,
@@ -37,12 +34,11 @@ PROBLEM = Qt.ItemDataRole.UserRole + 5  # str: "warning" or "error" when the sta
 
 CARD_HEIGHT = 84
 THUMB_SIZE = QSize(112, 84)
+NARROW = 300  # card width in pixels
 
 
 class ClipList(QListWidget):
-    """The recordings, cleaned top to bottom: drop files or folders to add."""
-
-    dropped = Signal(list)
+    """The recordings, cleaned top to bottom."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -51,21 +47,7 @@ class ClipList(QListWidget):
         self.card = ClipCard(self)
         self.setItemDelegate(self.card)
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.setAcceptDrops(True)
         self.setMouseTracking(True)
-
-    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
-        if event.mimeData().hasUrls():
-            event.acceptProposedAction()
-
-    def dragMoveEvent(self, event: QDragMoveEvent) -> None:
-        if event.mimeData().hasUrls():
-            event.acceptProposedAction()
-
-    def dropEvent(self, event: QDropEvent) -> None:
-        if event.mimeData().hasUrls():
-            self.dropped.emit([Path(url.toLocalFile()) for url in event.mimeData().urls()])
-            event.acceptProposedAction()
 
     def paintEvent(self, event: QPaintEvent) -> None:
         super().paintEvent(event)
@@ -118,7 +100,9 @@ class ClipCard(QStyledItemDelegate):
         number = QRect(rect.left() + 12, rect.top(), 24, rect.height())
         painter.drawText(number, Qt.AlignmentFlag.AlignVCenter, f"{index.row() + 1:02d}")
 
-        thumb = QSize(THUMB_SIZE.width(), rect.height() - 16)
+        # A narrow card gives the name more room: the picture without a 4:3 clip's side bars.
+        wide = rect.width() >= NARROW
+        thumb = QSize(THUMB_SIZE.width() if wide else 84, rect.height() - 16)
         box = QRect(number.right() + 4, rect.top() + 8, thumb.width(), thumb.height())
         painter.setPen(QPen(QColor(p.border), 1))
         painter.setBrush(QColor(p.surface_2))

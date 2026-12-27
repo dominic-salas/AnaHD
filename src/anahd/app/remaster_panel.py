@@ -101,14 +101,12 @@ class RemasterPanel(QScrollArea):
             column.addWidget(header)
             column.addWidget(section)
             self.sections[group] = section
+        # Both are placed around the panel by the window, so they never scroll out of sight.
         self.reset_button = QPushButton("Reset to defaults")
         self.reset_button.clicked.connect(self.reset)
-        column.addSpacing(8)
-        column.addWidget(self.reset_button)
         self.speed = QLabel()
         self.speed.setWordWrap(True)
         self.speed.setProperty("role", "caption")
-        column.addWidget(self.speed)
         column.addStretch(1)
         self.setWidget(body)
         self._update_needs()

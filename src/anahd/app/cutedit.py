@@ -7,8 +7,17 @@ from __future__ import annotations
 from collections.abc import Callable
 from functools import partial
 
-from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QPushButton, QStackedWidget, QWidget
+from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtGui import QResizeEvent
+from PySide6.QtWidgets import (
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QStackedWidget,
+    QWidget,
+)
 
 from anahd.app import theme
 from anahd.cuts import parse_time
@@ -39,23 +48,30 @@ class CutEditor(QStackedWidget):
         self._count = 0
         self._cut = (0.0, 0.0)
 
-        hint = QLabel("Select a cut on the timeline to set its start and end exactly")
-        hint.setProperty("role", "caption")
-        self.addWidget(hint)
+        self.hint = QLabel()
+        self.hint.setProperty("role", "caption")
+        self.addWidget(self.hint)
 
+        # Title, start, end, delete: side by side, or on two lines when the window is narrow.
         panel = QWidget()
-        row = QHBoxLayout(panel)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(4)
+        self._grid = QGridLayout(panel)
+        self._grid.setContentsMargins(0, 0, 0, 0)
+        self._grid.setHorizontalSpacing(8)
+        self._grid.setVerticalSpacing(4)
         self.title = QLabel()
         self.title.setProperty("role", "caption")
-        row.addWidget(self.title)
-        row.addSpacing(8)
+        self._edges: list[QWidget] = []
         self.start = self._field("Start of the cut (m:ss.mmm or seconds)")
         self.end = self._field("End of the cut (m:ss.mmm or seconds)")
         for label, field, edge in (("Start", self.start, 0), ("End", self.end, 1)):
+            edges = QWidget()
+            row = QHBoxLayout(edges)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(4)
+            self._edges.append(edges)
             caption = QLabel(label)
             caption.setProperty("role", "caption")
+            caption.setMinimumWidth(28)  # so the two lines' fields line up when folded
             row.addWidget(caption)
             row.addWidget(field)
             for step in STEPS:
@@ -64,16 +80,50 @@ class CutEditor(QStackedWidget):
                 row.addWidget(self._button(f"{step:+g}s", partial(self._nudge, edge, step), tip))
             here = "Start here" if edge == 0 else "End here"
             row.addWidget(self._button(here, partial(self._here, edge), "At the playhead"))
-            row.addSpacing(12)
-        row.addStretch(1)
         self.delete = self._button("Delete cut", self._delete, "Remove this cut")
-        row.addWidget(self.delete)
         self.addWidget(panel)
-        self.setFixedHeight(36)
+        self._folded: bool | None = None
+        self._fold(False)
+
+    def _fold(self, folded: bool) -> None:
+        if folded == self._folded:
+            return
+        self._folded = folded
+        grid, (start, end) = self._grid, self._edges
+        left = Qt.AlignmentFlag.AlignLeft
+        for column in range(4):
+            grid.setColumnStretch(column, 0)
+        if folded:
+            grid.addWidget(self.title, 0, 0)
+            grid.addWidget(start, 0, 1, left)
+            grid.addWidget(end, 1, 1, left)
+            grid.addWidget(self.delete, 1, 2)
+            grid.setColumnStretch(1, 1)
+        else:
+            for column, item in enumerate((self.title, start, end, self.delete)):
+                grid.addWidget(item, 0, column, left if item is end else Qt.AlignmentFlag(0))
+            grid.setColumnStretch(2, 1)
+        self._size()
+
+    def _size(self) -> None:
+        self.setFixedHeight(76 if self._folded and self.currentIndex() == 1 else 36)
+
+    def _width(self, *parts: QWidget) -> int:
+        gaps = self._grid.horizontalSpacing() * (len(parts) - 1)
+        return sum(part.sizeHint().width() for part in parts) + gaps
+
+    def minimumSizeHint(self) -> QSize:
+        """The folded width: it unfolds by itself where there is room for one line."""
+        widest = max(self._edges, key=lambda edges: edges.sizeHint().width())
+        return QSize(self._width(self.title, widest, self.delete), self.height())
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._fold(self.width() < self._width(self.title, *self._edges, self.delete))
 
     def _field(self, tip: str) -> QLineEdit:
         field = QLineEdit()
-        field.setFixedWidth(88)
+        field.setFixedWidth(82)
         field.setToolTip(tip)
         field.editingFinished.connect(self._typed)
         return field
@@ -91,12 +141,19 @@ class CutEditor(QStackedWidget):
         self.index, self._cut, self.fps = index, cut, fps or 60.0
         self._count = count
         if index is None:
+            self.hint.setText(
+                "Select a cut on the timeline to set its start and end exactly"
+                if count
+                else "To leave a stretch out, move the playhead there and press Cut"
+            )
             self.setCurrentIndex(0)
+            self._size()
             return
         self.start.setText(fmt_time(cut[0]))
         self.end.setText(fmt_time(cut[1]))
         self._accept()
         self.setCurrentIndex(1)
+        self._size()
 
     def _accept(self) -> None:
         """No complaint about the typed times (any more)."""

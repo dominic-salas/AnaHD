@@ -5,7 +5,7 @@ requests are read when there is time; a clear report gets looked at first.
 
 ## Reporting a problem
 
-Open an issue with the **Something went wrong or looks wrong** template. The most useful
+Open an issue with the **Report a problem** form. The most useful
 reports have:
 - the AnaHD version, Windows version, graphics card and driver;
 - the camera, VTX and goggles or DVR that made the recording (AnaHD's learned cleaning

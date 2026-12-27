@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>AnaHD</title>
+  <rect width="512" height="512" rx="71.68" fill="#121212"/>
+  <rect x="102" y="96" width="154" height="25" fill="#f2f2f0"/>
+  <rect x="266" y="96" width="174" height="25" fill="#ff4d38"/>
+  <rect x="72" y="145" width="184" height="25" fill="#a3a3a0"/>
+  <rect x="266" y="145" width="174" height="25" fill="#ff4d38"/>
+  <rect x="138" y="194" width="118" height="25" fill="#f2f2f0"/>
+  <rect x="266" y="194" width="174" height="25" fill="#ff4d38"/>
+  <rect x="56" y="243" width="200" height="25" fill="#a3a3a0"/>
+  <rect x="266" y="243" width="174" height="25" fill="#ff4d38"/>
+  <rect x="108" y="292" width="148" height="25" fill="#f2f2f0"/>
+  <rect x="266" y="292" width="174" height="25" fill="#ff4d38"/>
+  <rect x="128" y="341" width="128" height="25" fill="#a3a3a0"/>
+  <rect x="266" y="341" width="174" height="25" fill="#ff4d38"/>
+  <rect x="67" y="390" width="189" height="25" fill="#f2f2f0"/>
+  <rect x="266" y="390" width="174" height="25" fill="#ff4d38"/>
+</svg>
