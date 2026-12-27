@@ -18,7 +18,7 @@ installed. A 3-minute flight takes about 10 minutes on an RTX 4070 Ti.
 <p align="center"><img src="docs/before_after.png" alt="One frame at a playground, with a band of breakup: the recording (left) and AnaHD (right)"></p>
 
 One frame with a band of breakup: the recording on the left, AnaHD at its default settings on
-the right. In motion: [19-second before/after video](https://dvsalas.com/assets/video/anahd-before-after.mp4).
+the right. In motion: [before/after video](https://dvsalas.com/assets/video/anahd-before-after.mp4).
 
 **Who it is for.** Pilots who fly analog without an action camera and want the recording
 they already have to look as good as it can. It does not turn analog into GoPro footage: if
