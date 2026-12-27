@@ -32,6 +32,7 @@ RADIUS = 2  # colour clean-up neighbours on each side
 MATCH = 8.0  # luma levels at which a neighbour's colour weight halves
 FALLOFF = 0.1  # weight lost per frame of distance
 BLUR_TAPS = 8
+OSD_OUTLINE = 3  # source pixels: how far the OSD's black outline reaches past its strokes
 FILL_SIGMAS = (1.5, 4.0, 12.0)  # quarter-size px: what stands in behind the OSD
 # The C03's radial colour cast, measured on 8 dev clips (analog_look/shading.json,
 # 2026-10-21): fit within each row against r^2 and r^4, in 8-bit limited-range levels at
@@ -295,12 +296,12 @@ class Remaster:
 
         # 4. motion blur
         if p.motion_blur > 0 and (1 in f.flows or -1 in f.flows):
-            rgb = self._blur(rgb, f, osd)
+            rgb = self._blur(rgb, f, self._with_outline(osd))
         t0 = self._tick("motion_blur", t0)
 
         # 5. stabilisation: the picture moves, the OSD stays
         if self.steady is not None:
-            rgb = self.steady.warp(rgb, osd, f.index)
+            rgb = self.steady.warp(rgb, self._with_outline(osd), f.index)
         t0 = self._tick("stabilisation", t0)
 
         # 6. OSD redraw (experimental): the font drawn crisply where the old text was read
@@ -341,6 +342,13 @@ class Remaster:
         hal = F.interpolate(ops.gaussian(small[0:1], 2.5)[None], size=size, mode="bilinear")[0]
         tint = torch.tensor([1.0, 0.35, 0.1], device=rgb.device).view(3, 1, 1)
         return 1 - (1 - rgb) * (1 - lk.bloom * s * glow) * (1 - lk.halation * s * hal * tint)
+
+    def _with_outline(self, osd: Tensor) -> Tensor:
+        """``osd`` grown over the black outline of the text and icons. The grade may change
+        the outline with the picture, but when the picture moves the outline must not."""
+        r = max(1, round(OSD_OUTLINE * self.osd_scale))
+        grown = F.max_pool2d(osd[None, None], 2 * r + 1, 1, r)[0, 0]
+        return ops.gaussian(grown, 0.8).clamp(0, 1)
 
     def _blur(self, rgb: Tensor, f: Frame, osd: Tensor) -> Tensor:
         shutter = self.p.motion_blur / 100
