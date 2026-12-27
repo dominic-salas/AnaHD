@@ -34,6 +34,7 @@
   green, yellow red. Thin and fast things near the camera kept that wrong colour. The turn is now
   measured on the parts of the row that can be followed and undone across all of it. When a
   frame loses its colour entirely, thin bars near the edges no longer come back pale.
+- **The "finished" notice says seconds** for short clips; it said "cleaned in 0 min".
 - **Updating removes the old version's libraries.** Earlier installers left some behind.
 
 ## 0.2.2 (2026-12-25)

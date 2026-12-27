@@ -86,7 +86,7 @@ from anahd.app.cliplist import (
 from anahd.app.cutedit import CutEditor
 from anahd.app.dropframe import DropFrame
 from anahd.app.elide import ElidedLabel
-from anahd.app.eta import Eta
+from anahd.app.eta import Eta, spent
 from anahd.app.footer import Choice
 from anahd.app.framepreview import FramePreviewer, Request, Shown
 from anahd.app.frames import FrameReader, Pair, Probed, Still
@@ -1481,7 +1481,7 @@ class MainWindow(QMainWindow):
             return
         QApplication.alert(self)  # flashes the taskbar button until the window is looked at
         failed = [c for c in batch if c.state == FAILED]
-        minutes = (time.monotonic() - self._began) / 60
+        took = spent(time.monotonic() - self._began)
         # AnaHD never quits by itself. Closed to the tray, it waits there with the results
         # until the window is opened (tray icon or this notification); closing the window
         # then, with nothing rendering, quits completely.
@@ -1496,8 +1496,7 @@ class MainWindow(QMainWindow):
         else:
             self._tray.showMessage(
                 "AnaHD finished",
-                f"{len(batch)} clip{'s' if len(batch) > 1 else ''} cleaned in "
-                f"{minutes:.0f} min{after}",
+                f"{len(batch)} clip{'s' if len(batch) > 1 else ''} cleaned in {took}{after}",
                 app_icon(),
             )
 

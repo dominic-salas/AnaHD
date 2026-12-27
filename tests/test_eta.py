@@ -6,7 +6,7 @@ import itertools
 
 import numpy as np
 
-from anahd.app.eta import Eta
+from anahd.app.eta import Eta, spent
 
 
 def _run(
@@ -72,3 +72,9 @@ def test_a_retry_starts_the_estimate_over() -> None:
         eta.update(30 * i, 1000, i * 1.25)
     fps, _ = eta.update(30, 1000, 30.0)  # the clip restarted from frame 0
     assert fps == 0.0
+
+
+def test_how_long_a_batch_took_is_never_zero_minutes() -> None:
+    assert [spent(s) for s in (0.2, 27.6, 59.9, 60, 170, 3599, 3600, 3900)] == [
+        "1 s", "27 s", "59 s", "1 min", "3 min", "1 h", "1 h", "1 h 5 min",
+    ]  # fmt: skip
