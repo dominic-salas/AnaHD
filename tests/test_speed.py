@@ -23,7 +23,10 @@ def test_reproduces_the_measured_renders() -> None:
 def test_warns_below_the_12_minute_rule_and_not_at_the_defaults() -> None:
     fps, warning = estimate(RemasterParams(), True)
     assert fps > RULE_FPS and warning is None
-    assert estimate(ALL_FOUR, True)[1] is None  # about 16.5 fps at 1440 lines
+    three = ALL_FOUR.with_(stabilisation=0)
+    assert estimate(three, True)[1] is None  # about 16.9 fps at 1440 lines
+    # Smoothness follows every row of the picture first; with all four on that is too slow
+    assert estimate(ALL_FOUR, True)[1] is not None
     fps, warning = estimate(ALL_FOUR, True, ratio=0.8)  # a slower card
     assert fps < RULE_FPS and warning is not None and "more than 12" in warning
 
@@ -45,7 +48,9 @@ def test_costs_are_each_effects_share_of_the_speed() -> None:
 
     shares = costs(RemasterParams(), True)
     assert set(shares) == {"motion_blur", "stabilisation", "superview", "sharpen", "osd_redraw"}
-    assert all(0 < v < 15 for v in shares.values()), shares
+    smooth = shares["stabilisation"]  # its pass over the recording is the dearest part
+    assert 15 < smooth < 25, shares
+    assert all(0 < v < 15 for k, v in shares.items() if k != "stabilisation"), shares
     on = RemasterParams(motion_blur=39)
     expected = 100 * (1 - estimate(on, True)[0] / estimate(RemasterParams(), True)[0])
     assert shares["motion_blur"] == pytest.approx(expected)

@@ -17,6 +17,7 @@ from collections.abc import Callable, Iterator
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import TypeVar
 
 import cv2
 import numpy as np
@@ -51,7 +52,7 @@ from anahd.picture import OSD_FEATHER, OSD_SHOWN_REACH, PictureConfig, osd_alpha
 from anahd.pipeline import Measured, Options, Result, _windows, measure
 from anahd.remaster.params import RemasterParams
 from anahd.remaster.stage import Frame as RFrame
-from anahd.remaster.stage import Remaster, SteadyWarp
+from anahd.remaster.stage import Remaster, RowWarp
 
 _NO_MOTION = Encoded(
     torch.zeros(0), torch.zeros(0)
@@ -1110,9 +1111,10 @@ def _norm_grid(pos: Tensor, w: int, h: int) -> Tensor:
 
 
 _END = object()
+T = TypeVar("T")
 
 
-def background(it: Iterator[np.ndarray], depth: int = 16) -> Iterator[np.ndarray]:
+def background(it: Iterator[T], depth: int = 16) -> Iterator[T]:
     """Run ``it`` in a thread, ``depth`` items ahead; errors surface in the consumer."""
     q: queue.Queue[object] = queue.Queue(depth)
     stop = threading.Event()
@@ -1268,8 +1270,8 @@ def enhance(
         n, raw = extra
         before = snap.to_bgr(raw, raw_w, raw_h, full_range=info.full_range, bt709=info.bt709)
         after = snap.to_bgr(frame, w, h, full_range=False, bt709=True)  # the encoder's format
-        # In the output's shape, so the line splits one picture (SuperView, stabilisation
-        # zoom and non-square SD pixels change the shape; the Results view does the same).
+        # In the output's shape, so the line splits one picture (SuperView
+        # and non-square SD pixels change the shape; the Results view does the same).
         before = cv2.resize(before, (after.shape[1], after.shape[0]), interpolation=cv2.INTER_AREA)
         picture(snap.jpeg(before), snap.jpeg(after), n)
 
@@ -1326,31 +1328,34 @@ def enhance(
             f"{st.left} left alone), colour restored in {st.colour}, "
             f"snow pixels repaired in {st.pixels}"
         )
-    zoom = stage.steady.zoom if stage is not None and stage.steady is not None else 1.0
     steadied = stage.steady.strength if stage is not None and stage.steady is not None else 0.0
     return Result(
-        encoder.frames, meas.crop, (w, h), float(meas.osd.mean()), zoom, steadied, notes=notes
+        encoder.frames, meas.crop, (w, h), float(meas.osd.mean()), 1.0, steadied, notes=notes
     )
 
 
 def steady_warp(
     src: Path, info: VideoInfo, meas: Measured, opts: Options, device: torch.device
-) -> SteadyWarp:
-    """The A2 steadying (``anahd.steady``) measured over the recording, as per-frame warps
-    at the output size. ``stabilisation`` (0..100) scales the corrections; tricks and fast
-    moves get none at any setting (the plan fades them to zero)."""
-    from anahd import steady as st
+) -> RowWarp:
+    """Wobble and small shakes (``anahd.wobble``) as per-frame warps at the output size. The
+    recording is measured in a thread while it is cleaned, a little ahead.
+    ``stabilisation`` (0..100) scales the corrections; tricks and fast moves get none at any
+    setting (the plan fades them to zero)."""
+    from anahd import wobble
     from anahd.media import read_frames
     from anahd.pipeline import _full_range
 
-    cfg = st.SteadyConfig()
     crop = meas.crop
-    ignore = meas.osd | st.static_mask(meas.samples)
+    ignore = wobble.not_scene(meas.samples, meas.osd)
     frames = read_frames(src, info, crop, start=opts.start, duration=opts.duration)
-    steps = st.measure((_full_range(f, info).y for f in frames), ignore, cfg)
-    plan = st.plan(steps, crop.width, crop.height, cfg)
-    return SteadyWarp.from_plan(
-        plan, opts.remaster.stabilisation / 100, (crop.width, crop.height), meas.size, device
+    moves = wobble.follow((_full_range(f, info).y for f in frames), ignore)
+    return RowWarp.from_plans(
+        background(wobble.plan_ahead(moves, crop.width)),
+        wobble.loose_picture(meas.samples, meas.osd),
+        opts.remaster.stabilisation / 100,
+        (crop.width, crop.height),
+        meas.size,
+        device,
     )
 
 
