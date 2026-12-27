@@ -478,7 +478,7 @@ class SparkleRepair:
         elif h.share == 0:
             est = None  # a clean frame
         else:
-            est, h.bad = self._rebuild_little(h, h.bad)
+            est, h.bad = self._rebuild_little(h, h.bad, h.flow)
         self._run = self._run + 1 if lost else 0
         self.stats.lost += lost
         self.stats.longest = max(self.stats.longest, self._run)
@@ -490,12 +490,12 @@ class SparkleRepair:
         self.stats.blocks += n
         return self._paste(h.raw, h.bad, *est, overlay=self._overlay(h)), h.bad
 
-    def _rebuild_little(self, h: _Held, bad: Tensor) -> tuple[Planes, Tensor]:
+    def _rebuild_little(self, h: _Held, bad: Tensor, flow: Tensor) -> tuple[Planes, Tensor]:
         """An all but clean frame: what it should show, and its bad blocks. On fine edges in
         a shaking picture either look alone doubts good blocks too, so here a block must not
         be cleared by the second look and, unless there was damage just before or after, be
         close to certain, or doubted and next to one that is."""
-        est, found, again = self._estimate(h, self._fill_flow(h.flow, bad), wary=False)
+        est, found, again = self._estimate(h, self._fill_flow(flow, bad), wary=False)
         if h.chance is None:
             return est, bad
         held = (again > self.cfg.cleared) | self.rim_blocks
