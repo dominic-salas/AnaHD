@@ -20,6 +20,7 @@ from anahd.wobble import (
     agreement,
     black_border,
     fit_rows,
+    fixed_parts,
     knot_heights,
     loose_picture,
     measure,
@@ -142,6 +143,22 @@ def test_a_guard_is_whole_also_behind_the_osd_and_never_followed() -> None:
     assert out[guard > 0].mean() > 0.97
     assert out[60:180, 40:-40].mean() < 0.05  # the scene is followed
     assert loose_picture(samples, osd)[H - 40, 90] < 0.2
+
+
+def test_a_roof_long_in_view_is_scene_but_a_faint_name_is_not() -> None:
+    """Both look half fixed. High in the picture only what is surely fixed is held, and
+    anything the shape of a line of text."""
+    samples = []
+    for i in range(100):
+        y = _scene(i)[:H, :W].copy()
+        if i % 50 < 29:  # in view for most of the clip, in the same place
+            cv2.rectangle(y, (60, 80), (150, 150), 40, -1)
+        if i % 50 < 31:  # breakup takes it away at times
+            y[50:58, 200:270] = 230
+        samples.append(y)
+    held = fixed_parts(samples, np.zeros((H, W), bool))
+    assert not held[17:40, 12:40].any()
+    assert held[11:16, 48:69].any(axis=0).mean() > 0.5
 
 
 def test_where_the_scene_is_lost_near_a_guard_nothing_jumps() -> None:

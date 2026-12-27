@@ -36,7 +36,9 @@ KNOTS = 40  # heights the motion is measured at; vibration bends a picture 2-3 t
 TERMS = 3  # along a row, with s from -1 (left edge) to 1: constant, s, s*s - 1/3
 CONTRAST = 3.0  # how far local contrast may be raised before features are looked for
 FIXED_OUTLINE = 0.55  # share of samples' outlines that agree (scene 0.2-0.3, a duct 0.8+)
+FIXED_HIGH = 0.65  # the same above PARTS_FROM: roofs seen the same way for long reach 0.6
 FADE_SIGMA = 1.5  # frames: how softly the correction fades out and in around a trick
+TEXT_LINE = 0.045  # of the height: a line of OSD text is no taller
 PARTS_FROM = 0.6  # of the height: below this a fixed outline is a guard, solid to the bottom
 PARTS_GAP = 0.15  # of the width: an outline hidden this far by the OSD goes on behind it
 NEAR_FIXED = 8  # source pixels: features this close to the OSD or a fixed part stand still
@@ -339,18 +341,25 @@ def fixed_parts(samples: list[Plane], osd: BoolMask) -> BoolMask:
     same = np.hypot(along[..., 0], along[..., 1]) / max(1, len(samples))
     text = cv2.resize(osd.astype(np.uint8), small, interpolation=cv2.INTER_NEAREST)
     same[cv2.dilate(text, np.ones((7, 7), np.uint8)) > 0] = 0.0  # the OSD is kept apart
-    outline = (same > FIXED_OUTLINE).astype(np.uint8)
+    first_low = round(PARTS_FROM * small[1])
+    sure = np.where(np.arange(small[1]) < first_low, FIXED_HIGH, FIXED_OUTLINE)[:, None]
     # The border is held in any case; without it the parts stand on their own.
     rim = max(2, round(small[1] / 60))
-    inside = np.zeros_like(outline)
-    inside[rim:-rim, rim:-rim] = outline[rim:-rim, rim:-rim]
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(inside)
-    keep = np.zeros(count, dtype=bool)
-    keep[1:] = stats[1:, cv2.CC_STAT_AREA] > 0.0005 * small[0] * small[1]
-    parts = keep[labels]
+    same[:rim] = same[-rim:] = same[:, :rim] = same[:, -rim:] = 0.0
+    least = 0.0005 * small[0] * small[1]
+    parts = np.zeros(same.shape, dtype=bool)
+    for found, text_only in ((same > sure, False), (same > FIXED_OUTLINE, True)):
+        _, labels, stats, _ = cv2.connectedComponentsWithStats(found.astype(np.uint8))
+        keep = stats[:, cv2.CC_STAT_AREA] > least
+        if text_only:  # a pilot's name too faint for the OSD mask: one line high, and wide
+            tall = stats[:, cv2.CC_STAT_HEIGHT]
+            keep &= tall <= TEXT_LINE * small[1]
+            keep &= stats[:, cv2.CC_STAT_WIDTH] >= 1.5 * tall
+        keep[0] = False
+        parts |= keep[labels]
 
     low = parts.copy()
-    low[: round(PARTS_FROM * small[1])] = False
+    low[:first_low] = False
     columns = np.flatnonzero(low.any(axis=0))
     if len(columns):
         across = np.arange(small[0])
