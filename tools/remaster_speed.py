@@ -34,7 +34,9 @@ EFFECTS = {
 def run(src: Path, params: RemasterParams, learned: bool) -> dict[str, float]:
     out = src.with_name(f"AnaHD_{src.stem}.mp4")
     out.unlink(missing_ok=True)
-    argv = [str(src), *cli.remaster_args(params)] + ([] if learned else ["--no-learned"])
+    # --analog: the made-up clip would pass for an HDZero recording, which is only upscaled.
+    argv = [str(src), "--analog", *cli.remaster_args(params)]
+    argv += [] if learned else ["--no-learned"]
     args = cli._parser().parse_args(argv)
     reports: list[tuple[float, int]] = []
     began = time.monotonic()
