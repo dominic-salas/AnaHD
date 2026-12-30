@@ -37,6 +37,7 @@ if not torch.cuda.is_available():  # pragma: no cover - depends on the machine
 
 import synthetic as syn  # noqa: E402
 from anahd import cli  # noqa: E402
+from anahd.remaster import RemasterParams  # noqa: E402
 
 pytestmark = [pytest.mark.gpu, pytest.mark.slow]
 FRAMES = 300  # 5 s at 60 fps
@@ -386,6 +387,60 @@ def test_stopping_the_app_worker_leaves_nothing_behind(qapp: object, tmp_path: P
     assert sha256(clip.path) == src_hash
 
 
+def test_a_stopped_worker_takes_its_programs_with_it() -> None:
+    """Windows: a killed process leaves its children running; the worker's must not, or
+    FFmpeg holds the unfinished file while Stop deletes it."""
+    if sys.platform != "win32":
+        pytest.skip("Windows job objects")
+    import ctypes
+
+    code = (
+        "import subprocess, sys, time\n"
+        "from anahd.app.worker import end_children_with_me\n"
+        "end_children_with_me()\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "print(child.pid, flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    parent = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+    assert parent.stdout is not None
+    kernel = ctypes.WinDLL("kernel32")
+    child = kernel.OpenProcess(0x00100001, False, int(parent.stdout.readline()))  # wait, kill
+    assert child
+    try:
+        parent.kill()
+        parent.wait()
+        assert kernel.WaitForSingleObject(child, 10_000) == 0, "the child outlived its parent"
+    finally:
+        kernel.TerminateProcess(child, 1)
+        kernel.CloseHandle(child)
+
+
+def coded_truth(i: int) -> NDArray[np.uint8]:
+    """``syn.jumping_truth`` with the frame number in seven large black or white squares:
+    a mark that a warp of a few pixels cannot change."""
+    f = syn.jumping_truth(i).copy()
+    for bit in range(7):
+        x = 250 + 140 * bit
+        f[420:540, x : x + 120] = 235 if i >> bit & 1 else 20
+    return np.asarray(f, np.uint8)
+
+
+def read_code(frame: NDArray[np.uint8]) -> int:
+    return sum(
+        int(frame[460:500, 290 + 140 * bit : 330 + 140 * bit].mean() > 128) << bit
+        for bit in range(7)
+    )
+
+
+def test_cuts_and_frame_order_hold_with_smoothness_on(tmp_path: Path) -> None:
+    assert RemasterParams().stabilisation == 100  # the default this runs with
+    clip = syn.write_with(tmp_path / "coded.mp4", 90, coded_truth, syn.FOUR_THREE)
+    assert cli.main([str(clip.path), "--cut", "1-2"]) == 0
+    out = syn.read_bgr(tmp_path / "AnaHD_coded.mp4", (syn.OUT_W, syn.OUT_H))
+    assert [read_code(f) for f in out] == [*range(30), *range(60, 90)]
+
+
 # ----- fast rolls and flips pass through; a 16:9 picture stays whole -----
 
 ROLL_FRAMES = 120  # still, a 3 deg/frame roll, a 12 deg/frame flip, still
@@ -530,6 +585,10 @@ def test_16_9_source_comes_out_2560x1440_without_bars_or_crop(
         assert abs(w[0, 2]) * 2 <= 1.5 and abs(w[1, 2]) * 2 <= 1.5, "shifted against the truth"
 
 
+# Smoothness is off where frames are told apart by their offset: it takes exactly that out.
+STILL = ["--look-stabilisation", "0"]
+
+
 # ----- cut markers: exactly the kept frames come out, in order, as one file -----
 
 
@@ -539,7 +598,7 @@ def test_cuts_keep_exactly_the_frames_between_them(tmp_path: Path) -> None:
     nothing else, nothing twice, nothing from inside a cut."""
     clip = syn.write_with(tmp_path / "flight.mp4", 300, syn.jumping_truth, syn.FOUR_THREE)
     src_hash = sha256(clip.path)
-    code = cli.main([str(clip.path), "--cut", "0-0.5", "--cut", "2-2.5", "--cut", "4.75-5"])
+    code = cli.main([str(clip.path), "--cut", "0-0.5", "--cut", "2-2.5", "--cut", "4.75-5", *STILL])
     assert code == 0
     out = tmp_path / "AnaHD_flight.mp4"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["AnaHD_flight.mp4", "flight.mp4"]
@@ -567,7 +626,7 @@ def test_parts_export_each_kept_part_as_its_own_file(
     """--parts (the app's "each part separately"): one file per kept part, named
     AnaHD_<name>_part<n>.mp4, each holding exactly its frames."""
     clip = syn.write_with(tmp_path / "flight.mp4", 300, syn.jumping_truth, syn.FOUR_THREE)
-    assert cli.main([str(clip.path), "--cut", "2-2.5", "--parts"]) == 0
+    assert cli.main([str(clip.path), "--cut", "2-2.5", "--parts", *STILL]) == 0
     said = capsys.readouterr().err
     assert "AnaHD_flight_part1.mp4" in said and "AnaHD_flight_part2.mp4" in said
     names = sorted(p.name for p in tmp_path.iterdir())
@@ -616,7 +675,7 @@ def test_other_dvr_formats_come_out_4_3_hd_with_true_geometry(
     clip = syn.write_with(
         tmp_path / f"{name}{ext}", 60, syn.jumping_truth, layout, fps=fps, sar=sar, mjpeg=mjpeg
     )
-    assert cli.main([str(clip.path)]) == 0
+    assert cli.main([str(clip.path), *STILL]) == 0
     out = tmp_path / f"AnaHD_{name}.mp4"
     info = ffprobe(out)
     assert (info["width"], info["height"]) == (1920, 1440), info

@@ -1,5 +1,5 @@
 """The speed shown under the settings: it reproduces the measured renders and warns below
-the 13-minute rule (14.2 fps over a 3-minute flight at 1440 lines)."""
+the 12-minute rule (15 fps over a 3-minute flight at 1440 lines)."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ def test_reproduces_the_measured_renders() -> None:
     assert 1000 / frame_ms(ALL_FOUR, False) == pytest.approx(20.2, rel=0.05)
 
 
-def test_warns_below_the_13_minute_rule_and_not_at_the_defaults() -> None:
+def test_warns_below_the_12_minute_rule_and_not_at_the_defaults() -> None:
     fps, warning = estimate(RemasterParams(), True)
     assert fps > RULE_FPS and warning is None
     assert estimate(RemasterParams(), False)[1] is None  # nor for Classic
@@ -30,7 +30,8 @@ def test_warns_below_the_13_minute_rule_and_not_at_the_defaults() -> None:
     # Smoothness follows every row of the picture first; with all four on that is too slow
     assert estimate(ALL_FOUR, True)[1] is not None
     fps, warning = estimate(ALL_FOUR, True, ratio=0.8)  # a slower card
-    assert fps < RULE_FPS and warning is not None and "more than 13" in warning
+    assert fps < RULE_FPS and warning is not None and "more than 12" in warning
+    assert float(warning.split("about ")[1].split()[0]) > 12, warning  # it agrees with itself
 
 
 def test_each_effect_costs_time() -> None:

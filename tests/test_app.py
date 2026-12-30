@@ -887,15 +887,15 @@ def test_spinner_shows_while_a_preview_renders(window: MainWindow) -> None:
 def test_speed_and_warning_follow_the_settings(window: MainWindow) -> None:
     panel = window._panel
     panel.set_params(RemasterParams(), announce=True)
-    assert "about 14 fps" in panel.speed.text() and "Below" not in panel.speed.text()
+    assert "about 15 fps" in panel.speed.text() and "Below" not in panel.speed.text()
     panel.set_params(RemasterParams(stabilisation=0), announce=True)
     assert "about 18 fps" in panel.speed.text() and "Below" not in panel.speed.text()
     panel.set_params(
         RemasterParams(motion_blur=39, stabilisation=50, superview="stretch", sharpen=50),
         announce=True,
     )
-    text = panel.speed.text()  # with smoothness on top of the rest: past the 13-minute rule
-    assert "about 13 fps" in text and "Below 14 fps" in text
+    text = panel.speed.text()  # with smoothness on top of the rest: past the 12-minute rule
+    assert "about 14 fps" in text and "Below 15 fps" in text
 
 
 def test_each_effect_shows_its_speed_cost(window: MainWindow) -> None:

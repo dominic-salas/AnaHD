@@ -47,7 +47,7 @@
   also mistook the vibration for a trick and mostly switched itself off. Now each row is
   moved onto its own smooth path. Rolls, flips and fast turns are still left alone, the
   picture is no longer zoomed, and the OSD no longer shows a faint second copy. It is **on by
-  default** now; a 3-minute flight takes about SPEED_TBD longer to clean with it. The first
+  default** now; a 3-minute flight takes about a quarter longer to clean with it. The first
   start after the update switches it on once if it was at 0. If you want it off, set it to 0
   again: it then stays off. It isn't used on HDZero recordings.
 

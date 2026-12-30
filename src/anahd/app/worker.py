@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import multiprocessing as mp
 import queue
+import sys
 import time
 import traceback
 from multiprocessing.process import BaseProcess
@@ -66,6 +67,7 @@ def work(
     digital: bool | None = None,
 ) -> None:
     """The worker process's main: never raises, always ends with "done" or "failed"."""
+    end_children_with_me()
     messages.put(("stage", "Starting"))
     from anahd import bundle, cli
     from anahd.app import problems
@@ -95,6 +97,58 @@ def work(
     except BaseException as exc:
         problems.remember(traceback.format_exc())
         messages.put(("failed", f"{type(exc).__name__}: {exc}"))
+
+
+def end_children_with_me() -> None:
+    """Windows: the programs this process starts (FFmpeg) end when it does, also when it is
+    killed. Left alone, the encoder outlives a stopped worker, sees its input end and finishes
+    the file, which holds that file open while Stop tries to delete it."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    class Basic(ctypes.Structure):
+        _fields_ = [
+            ("process_time", wintypes.LARGE_INTEGER),
+            ("job_time", wintypes.LARGE_INTEGER),
+            ("flags", wintypes.DWORD),
+            ("min_set", ctypes.c_size_t),
+            ("max_set", ctypes.c_size_t),
+            ("processes", wintypes.DWORD),
+            ("affinity", ctypes.c_size_t),
+            ("priority", wintypes.DWORD),
+            ("scheduling", wintypes.DWORD),
+        ]
+
+    class Extended(ctypes.Structure):
+        _fields_ = [
+            ("basic", Basic),
+            ("io", ctypes.c_ulonglong * 6),
+            ("memory", ctypes.c_size_t * 4),
+        ]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel.SetInformationJobObject.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+    ]
+    kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    job = kernel.CreateJobObjectW(None, None)
+    info = Extended()
+    info.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    # 9: JobObjectExtendedLimitInformation. The handle is never closed: Windows does that
+    # when this process ends, and that ends the job.
+    if not (
+        job
+        and kernel.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info))
+        and kernel.AssignProcessToJobObject(job, kernel.GetCurrentProcess())
+    ):
+        print(f"anahd: no job object ({ctypes.get_last_error()})", file=sys.stderr)
 
 
 def _gpu_name() -> str:

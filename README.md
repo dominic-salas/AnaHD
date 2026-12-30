@@ -102,7 +102,7 @@ desktop shortcut.
 While paused, the preview shows the playhead frame before and after with your settings;
 drag the line across it. It updates as you move the sliders. Under the settings is an
 estimated speed, highlighted when the chosen effects would take a 3-minute flight past
-thirteen minutes. **Reset to defaults** brings back the approved look; the settings are remembered
+twelve minutes. **Reset to defaults** brings back the approved look; the settings are remembered
 between runs.
 
 Everything is decided before you press **Clean**, and the clean renders exactly what the

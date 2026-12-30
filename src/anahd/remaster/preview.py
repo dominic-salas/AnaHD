@@ -31,6 +31,7 @@ from anahd.media import VideoInfo, probe, read_frames, read_raw
 from anahd.origin import frame_rate, judge
 from anahd.picture import osd_alpha
 from anahd.pipeline import Measured, Options, _full_range, _windows, measure
+from anahd.wobble import RowPlan
 
 from .grade import to_rgb
 from .osd import Redraw
@@ -53,6 +54,12 @@ class _Clip:
     detector: object  # the cleaner's breakup detector, switched off when static_repair = 0
     digital: bool = False  # an HDZero recording
     overlay: NDArray[np.bool_] | None = None  # its OSD, which only the sparkle repair needs
+    # What the wobble measurement needs from the whole recording, worked out once: where no
+    # feature is followed, and how far each pixel may move.
+    ignore: NDArray[np.bool_] | None = None
+    free: NDArray[np.float32] | None = None
+    # The wobble around a moment, by its first frame and length: the sliders do not change it.
+    wobble: dict[tuple[int, int], RowPlan] = field(default_factory=dict)
 
 
 @dataclass
@@ -168,18 +175,23 @@ def _steady(c: _Clip, path: Path, m: _Moment, amount: float) -> RowWarp:
     the moment."""
     from anahd import wobble
 
-    reach = round(STEADY_REACH * c.fps)
-    begin = max(0, m.first - reach)
-    start = None if begin == 0 else (begin - 0.5) / c.fps
-    count = len(m.frames) + 2 * reach
     crop, samples = c.meas.crop, c.meas.samples
-    frames = read_frames(path, c.info, crop, start=start, duration=count / c.fps)
-    ignore = wobble.not_scene(samples, c.meas.osd)
-    steps = wobble.measure((_full_range(f, c.info).y for f in frames), ignore)
-    off = m.first - begin
+    if c.ignore is None or c.free is None:
+        c.ignore = wobble.not_scene(samples, c.meas.osd)
+        c.free = wobble.loose_picture(samples, c.meas.osd)
+    key = (m.first, len(m.frames))
+    if key not in c.wobble:
+        reach = round(STEADY_REACH * c.fps)
+        begin = max(0, m.first - reach)
+        start = None if begin == 0 else (begin - 0.5) / c.fps
+        count = len(m.frames) + 2 * reach
+        frames = read_frames(path, c.info, crop, start=start, duration=count / c.fps)
+        steps = wobble.measure((_full_range(f, c.info).y for f in frames), c.ignore)
+        off = m.first - begin
+        c.wobble[key] = wobble.plan(steps, crop.width).part(slice(off, off + len(m.frames)))
     return RowWarp.from_plan(
-        wobble.plan(steps, crop.width).part(slice(off, off + len(m.frames))),
-        wobble.loose_picture(samples, c.meas.osd),
+        c.wobble[key],
+        c.free,
         amount,
         (crop.width, crop.height),
         c.meas.size,
