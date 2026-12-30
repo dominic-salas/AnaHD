@@ -190,8 +190,8 @@ with your card, DVR and how it looked or ran.
 ## Cameras, DVRs and HDZero mode
 
 AnaHD started on BetaFPV C03 analog recordings and is no longer limited to just C03 footage:
-it now includes a dedicated **HDZero mode** trained on real HDZero breakup recordings and
-handles several analog DVR formats, across indoor, outdoor, day and night flights.
+it now includes a dedicated **HDZero mode** trained on HDZero recordings with real breakup noise added to
+them, and handles several analog DVR formats, across indoor, outdoor, day and night flights.
 
 **What depends on your setup**
 - **The Learned cleaning** (the default for analog). Its network was trained on C03
